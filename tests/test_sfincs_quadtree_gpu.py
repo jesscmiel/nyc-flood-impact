@@ -53,11 +53,15 @@ def test_quadtree_scaffold_writes_sfincs_nc(tmp_path: Path) -> None:
         fields[key.strip()] = value.strip()
     assert fields["qtrfile"] == "sfincs.nc"
     assert fields["sbgfile"] == "sfincs.sbg"
-    assert fields["precipfile"] == "sfincs.prcp"
+    assert "precipfile" not in fields  # deprecated in Hautacam
+    assert fields["prcfile"] == "sfincs.prcp"
     assert fields["storehsubgrid"] == "1"
     assert fields["tref"] and fields["tstart"] and fields["tstop"]
-    assert float(fields["dtout"]) > 0
+    assert "dtout" not in fields
+    assert float(fields["dtmapout"]) > 0
     assert float(fields["dtmaxout"]) > 0
+    assert fields["timestep_analysis"] == "1"
+    assert "storecumprcp" not in fields  # infiltration off by default
     import xarray as xr
 
     with xr.open_dataset(report["sfincs_nc"]) as ds:

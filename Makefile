@@ -4,22 +4,39 @@ ACTIVATE = . $(VENV)/bin/activate
 E2S_PYTHON ?= /home/jesscmiel/projects/earth2studio/.venv/bin/python
 DEMO_TAG ?= demo-ida-v1
 
-.PHONY: help setup install map validation validation-legacy live-ida live clean desk html access-pack disagreement henri-parity corridor denser-drains nest-exchange live-mrms relativize vendor test ci-guard demo-tag forcing quadtree sfincs-gpu desk-ui
+.PHONY: help setup install map validation validation-legacy live-ida live clean desk html access-pack disagreement henri-parity corridor denser-drains nest-exchange live-mrms relativize vendor test ci-guard demo-tag forcing quadtree sfincs-gpu desk-ui benchmark-gpu app pack-mac audit-log
 
 help:
 	@echo "Decision Desk: desk html validation henri-parity corridor denser-drains nest-exchange live-mrms vendor test demo-tag"
 	@echo "Phase 2–4: forcing quadtree sfincs-gpu desk-ui"
+	@echo "GPU ensemble: benchmark-gpu app audit-log pack-mac"
 	@echo "Legacy: validation-legacy live-ida live clean"
 	@echo "Earth2Studio is a dependency — use E2S_PYTHON for GPU forecasts."
 
 forcing:
-	$(PYTHON) -m forcing.earth2_pipeline --mode historical-ida --n-ens 4
+	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m forcing.earth2_pipeline --mode historical-ida --n-ens 4
 
 quadtree:
-	$(PYTHON) -m hydro.build_quadtree
+	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m hydro.build_quadtree
 
 sfincs-gpu:
-	$(PYTHON) -m hydro.run_sfincs_gpu
+	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m hydro.run_sfincs_gpu
+
+# 16-member RTX 4090 Earth-2 + SFINCS v2.5.0 OpenACC benchmark → outputs/benchmarks/
+benchmark-gpu:
+	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m validation.benchmark_gpu_ensemble --mode historical-ida --n-ens 16 --strict-gpu
+
+# Streamlit dashboard: full-bleed MapLibre WebGL + Earth-2 panels (0.0.0.0:8501)
+app:
+	$(ACTIVATE) && PYTHONPATH=src streamlit run src/app/dashboard.py \
+		--server.address=0.0.0.0 --server.port=8501 --server.headless=true
+
+audit-log:
+	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m validation.audit_sfincs_log --log outputs/sfincs_quadtree_v25/sfincs.log --write-gpu-footer
+
+# Lightweight MacBook bundle (COGs/PMTiles/benchmarks; no sfincs_map.nc / data/source)
+pack-mac:
+	./scripts/sync_to_mac.sh --pack-tar outputs/nyc_flood_portable_bundle.tar.gz
 
 desk-ui:
 	cd frontend && npm install && npm run build
@@ -76,7 +93,7 @@ relativize:
 	$(ACTIVATE) && python scripts/relativize_product_paths.py
 
 test:
-	$(ACTIVATE) && python -m pytest tests/ -q --tb=short
+	$(ACTIVATE) && PYTHONPATH=src:. python -m pytest tests/ -q --tb=short
 
 ci-guard: test
 	$(ACTIVATE) && python scripts/relativize_product_paths.py

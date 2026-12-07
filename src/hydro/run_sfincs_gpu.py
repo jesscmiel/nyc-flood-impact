@@ -401,6 +401,15 @@ def try_docker_gpu_run(cfg: SfincsGpuConfig) -> dict[str, Any]:
             "deltares/sfincs-gpu --gpus all failed against "
             f"{nc} (image {resolved['image']} rc={proc.returncode}): {info['stderr'] or info['stdout']}"
         )
+    # Append OpenACC / RTX 4090 confirmation footer for sfincs.log audits.
+    try:
+        from validation.audit_sfincs_log import append_gpu_device_footer
+
+        log_path = model_dir / "sfincs.log"
+        if log_path.exists() or info["ran"]:
+            info["gpu_device"] = append_gpu_device_footer(log_path, device_meta=info)
+    except Exception as exc:  # pragma: no cover
+        info["gpu_device_error"] = str(exc)
     return info
 
 

@@ -1,0 +1,12 @@
+{
+  "census_tracts": "/home/jesscmiel/projects/nyc-flood-impact/tests/fixtures/vectors/census_tracts.geojson",
+  "buildings": "/home/jesscmiel/projects/nyc-flood-impact/tests/fixtures/vectors/buildings.geojson",
+  "critical_infrastructure": "/home/jesscmiel/projects/nyc-flood-impact/tests/fixtures/vectors/critical_infrastructure.geojson",
+  "transit_entrances": "/home/jesscmiel/projects/nyc-flood-impact/tests/fixtures/vectors/transit_entrances.geojson",
+  "counts": {
+    "census_tracts": 9,
+    "buildings": 40,
+    "critical_infrastructure": 5,
+    "transit_entrances": 8
+  }
+}

@@ -43,12 +43,32 @@ class QuadtreeBuildConfig:
     dry_run: bool = False
     legacy_dem: Path = LEGACY_DEM
     expected_legacy_sha: str = LEGACY_SHA
+    # Hautacam control-file knobs
+    infiltration_enabled: bool = False
+    spatial_infiltration: bool = False  # inftype=cna + inffile NetCDF
+    inffile: str = "sfincs.infiltration.nc"
+    inftype: str = "cna"
+    qinf: float = 0.0
+    src_points: list[tuple[float, float]] = field(default_factory=list)
+    src_discharges_m3s: list[float] = field(default_factory=list)
+    # CFL stabilization (from configs/nyc_scenarios.yaml sfincs_defaults)
+    alpha: float = 0.5
+    hmin_cfl: float = 0.05
+    advlim: float = 0.25
 
     def validate(self) -> None:
         if self.fine_res_m <= 0 or self.coarse_res_m <= 0:
             raise ValueError("resolutions must be positive")
         if self.fine_res_m > self.coarse_res_m:
             raise ValueError("fine_res_m must be <= coarse_res_m")
+        if self.src_points and self.src_discharges_m3s and len(self.src_points) != len(self.src_discharges_m3s):
+            raise ValueError("src_points and src_discharges_m3s length mismatch")
+        if self.alpha <= 0 or self.alpha > 1.0:
+            raise ValueError("alpha must be in (0, 1]")
+        if self.hmin_cfl < 0:
+            raise ValueError("hmin_cfl must be >= 0")
+        if self.advlim < 0:
+            raise ValueError("advlim must be >= 0")
 
 
 def sha256_file(path: Path) -> str:
@@ -251,41 +271,181 @@ def write_precip_file(out_dir: Path) -> Path:
     return path
 
 
-def sfincs_inp_text() -> str:
-    """Hautacam control file: quadtree mesh, subgrid tables, uniform rain, max-depth output."""
-    return "\n".join(
-        [
-            "tref             = 20210901 120000",
-            "tstart           = 20210901 120000",
-            "tstop            = 20210901 130000",
-            "dtout            = 3600",
-            "dtmaxout         = 3600",
-            "dthisout         = 0",
-            "alpha            = 0.5",
-            "theta            = 1.0",
-            "huthresh         = 0.01",
-            "manning          = 0.02",
-            "zsini            = 0.0",
-            "qinf             = 0.0",
-            "rhoa             = 1.25",
-            "rhow             = 1024.0",
-            "dtmax            = 30.0",
-            "advection        = 0",
-            "baro             = 0",
-            "epsg             = 32618",
-            "qtrfile          = sfincs.nc",
-            "sbgfile          = sfincs.sbg",
-            "precipfile       = sfincs.prcp",
-            "storehsubgrid    = 1",
-            "outputformat     = net",
-            "",
-        ]
-    )
+def xy_to_cell_index(
+    x: float,
+    y: float,
+    *,
+    x0: float = _QTR_X0,
+    y0: float = _QTR_Y0,
+    dx: float = _QTR_DX,
+    dy: float = _QTR_DY,
+    nmax: int = _QTR_NMAX,
+    mmax: int = _QTR_MMAX,
+) -> int:
+    """Map projected (x, y) to a 1-based Hautacam quadtree cell index (n fastest)."""
+    n = int(np.floor((y - y0) / dy)) + 1
+    m = int(np.floor((x - x0) / dx)) + 1
+    n = int(np.clip(n, 1, nmax))
+    m = int(np.clip(m, 1, mmax))
+    return _cell_index(n, m, nmax)
 
 
-def write_sfincs_inp(out_dir: Path) -> Path:
+def dedupe_source_points(
+    points: list[tuple[float, float]],
+    discharges: list[float] | None = None,
+    *,
+    offset_m: float | None = None,
+) -> dict[str, Any]:
+    """Ensure drainage/culvert sources land on distinct quadtree cells.
+
+    Co-located sources force ``!$acc atomic`` in Hautacam's discharge loop and
+    can collapse the OpenACC parallel path. When two points map to the same
+    cell we offset the later point by one cell width (``offset_m``, default
+    ``_QTR_DX``) along +x (then +y) until the cell index is unique, recording
+    warnings for the caller.
+    """
+    step_m = float(offset_m if offset_m is not None else _QTR_DX)
+    discharges = list(discharges) if discharges is not None else [0.0] * len(points)
+    if len(discharges) < len(points):
+        discharges = discharges + [0.0] * (len(points) - len(discharges))
+    used: set[int] = set()
+    out_pts: list[tuple[float, float]] = []
+    out_q: list[float] = []
+    warnings: list[str] = []
+    for i, (x, y) in enumerate(points):
+        xx, yy = float(x), float(y)
+        cell = xy_to_cell_index(xx, yy)
+        step = 0
+        while cell in used and step < 64:
+            step += 1
+            if step % 2 == 1:
+                xx += step_m
+            else:
+                yy += step_m
+            cell = xy_to_cell_index(xx, yy)
+        if step:
+            warnings.append(
+                f"source[{i}] co-located on cell; offset {step * step_m:.1f} m "
+                f"to keep OpenACC discharge loop parallel (new cell={cell})"
+            )
+        if cell in used:
+            warnings.append(f"source[{i}] could not find a free cell; leaving atomic path")
+        used.add(cell)
+        out_pts.append((xx, yy))
+        out_q.append(float(discharges[i]))
+    return {
+        "points": out_pts,
+        "discharges": out_q,
+        "cell_indices": [xy_to_cell_index(x, y) for x, y in out_pts],
+        "warnings": warnings,
+        "unique_cells": len(set(xy_to_cell_index(x, y) for x, y in out_pts)),
+    }
+
+
+def write_src_dis_files(
+    out_dir: Path,
+    points: list[tuple[float, float]],
+    discharges: list[float],
+    *,
+    t0_s: float = 0.0,
+    t1_s: float = 3600.0,
+) -> dict[str, Any]:
+    """Write ``sfincs.src`` / ``sfincs.dis`` after cell-index deduplication."""
+    deduped = dedupe_source_points(points, discharges)
+    src = out_dir / "sfincs.src"
+    dis = out_dir / "sfincs.dis"
+    src.write_text("".join(f"{x:.3f} {y:.3f}\n" for x, y in deduped["points"]))
+    # disfile: first column time (s since tref), then one column per source
+    header_vals = " ".join(f"{q:.6f}" for q in deduped["discharges"])
+    dis.write_text(f"{t0_s:.1f} {header_vals}\n{t1_s:.1f} {header_vals}\n")
+    return {"srcfile": str(src), "disfile": str(dis), **deduped}
+
+
+def sfincs_inp_text(
+    *,
+    infiltration_enabled: bool = False,
+    spatial_infiltration: bool = False,
+    inffile: str = "sfincs.infiltration.nc",
+    inftype: str = "cna",
+    qinf: float = 0.0,
+    include_src_dis: bool = False,
+    alpha: float = 0.5,
+    hmin_cfl: float = 0.05,
+    advlim: float = 0.25,
+) -> str:
+    """Hautacam control file: quadtree mesh, subgrid tables, rain, CFL diagnostics."""
+    use_spatial = bool(spatial_infiltration)
+    use_any_inf = bool(infiltration_enabled or use_spatial)
+    lines = [
+        "tref             = 20210901 120000",
+        "tstart           = 20210901 120000",
+        "tstop            = 20210901 130000",
+        "dtmapout         = 3600",
+        "dtmaxout         = 3600",
+        "dthisout         = 0",
+        f"alpha            = {float(alpha):.4f}",
+        "theta            = 1.0",
+        "huthresh         = 0.01",
+        f"hmin             = {float(hmin_cfl):.4f}",
+        f"advlim           = {float(advlim):.4f}",
+        "manning          = 0.02",
+        "zsini            = 0.0",
+        # Uniform qinf only when spatial CN NetCDF is not active.
+        f"qinf             = {float(0.0 if use_spatial else (qinf if infiltration_enabled else 0.0)):.4f}",
+        "rhoa             = 1.25",
+        "rhow             = 1024.0",
+        "dtmax            = 30.0",
+        "advection        = 0",
+        "baro             = 0",
+        "epsg             = 32618",
+        "qtrfile          = sfincs.nc",
+        "sbgfile          = sfincs.sbg",
+        # Hautacam deprecated ``precipfile`` → ``prcfile``.
+        "prcfile          = sfincs.prcp",
+        "storehsubgrid    = 1",
+        "timestep_analysis = 1",
+        "outputformat     = net",
+    ]
+    if use_spatial:
+        lines.append(f"inftype          = {inftype}")
+        lines.append(f"inffile          = {inffile}")
+        lines.append("storecumprcp     = 1")
+    elif use_any_inf:
+        lines.append("storecumprcp     = 1")
+    if include_src_dis:
+        lines.append("srcfile          = sfincs.src")
+        lines.append("disfile          = sfincs.dis")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_sfincs_inp(
+    out_dir: Path,
+    *,
+    infiltration_enabled: bool = False,
+    spatial_infiltration: bool = False,
+    inffile: str = "sfincs.infiltration.nc",
+    inftype: str = "cna",
+    qinf: float = 0.0,
+    include_src_dis: bool = False,
+    alpha: float = 0.5,
+    hmin_cfl: float = 0.05,
+    advlim: float = 0.25,
+) -> Path:
     path = out_dir / "sfincs.inp"
-    path.write_text(sfincs_inp_text())
+    path.write_text(
+        sfincs_inp_text(
+            infiltration_enabled=infiltration_enabled,
+            spatial_infiltration=spatial_infiltration,
+            inffile=inffile,
+            inftype=inftype,
+            qinf=qinf,
+            include_src_dis=include_src_dis,
+            alpha=alpha,
+            hmin_cfl=hmin_cfl,
+            advlim=advlim,
+        )
+    )
     return path
 
 
@@ -304,7 +464,41 @@ def build_quadtree_model(cfg: QuadtreeBuildConfig | None = None, **kwargs: Any) 
     sfincs_nc = write_scaffold_sfincs_nc(out_dir, cfg, tiles)
     sbg = write_subgrid_netcdf(out_dir)
     precip = write_precip_file(out_dir)
-    sfincs_inp = write_sfincs_inp(out_dir)
+    src_info: dict[str, Any] = {}
+    include_src = bool(cfg.src_points)
+    if include_src:
+        src_info = write_src_dis_files(out_dir, list(cfg.src_points), list(cfg.src_discharges_m3s))
+
+    inf_info: dict[str, Any] = {}
+    if cfg.spatial_infiltration:
+        from preprocessing.build_nyc_infiltration import (
+            InfiltrationBuildConfig,
+            write_infiltration_netcdf,
+        )
+
+        inf_info = write_infiltration_netcdf(
+            out_dir,
+            InfiltrationBuildConfig(
+                out_dir=out_dir,
+                inffile_name=cfg.inffile,
+                inftype=cfg.inftype,
+                nmax=_QTR_NMAX,
+                mmax=_QTR_MMAX,
+            ),
+        )
+
+    sfincs_inp = write_sfincs_inp(
+        out_dir,
+        infiltration_enabled=cfg.infiltration_enabled,
+        spatial_infiltration=cfg.spatial_infiltration,
+        inffile=cfg.inffile,
+        inftype=cfg.inftype,
+        qinf=cfg.qinf,
+        include_src_dis=include_src,
+        alpha=cfg.alpha,
+        hmin_cfl=cfg.hmin_cfl,
+        advlim=cfg.advlim,
+    )
 
     report = {
         "crs": cfg.crs,
@@ -321,6 +515,12 @@ def build_quadtree_model(cfg: QuadtreeBuildConfig | None = None, **kwargs: Any) 
         "sfincs_inp": str(sfincs_inp),
         "sbgfile": str(sbg),
         "precipfile": str(precip),
+        "prcfile": str(precip),
+        "infiltration_enabled": cfg.infiltration_enabled,
+        "spatial_infiltration": cfg.spatial_infiltration,
+        "infiltration": inf_info,
+        "cfl": {"alpha": cfg.alpha, "hmin_cfl": cfg.hmin_cfl, "advlim": cfg.advlim},
+        "src_dis": src_info,
         "engine": "hydromt_sfincs_quadtree_v2.5_hautacam_scaffold",
     }
     meta_path = out_dir / "quadtree_build.json"
