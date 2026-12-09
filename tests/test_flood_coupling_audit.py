@@ -428,3 +428,34 @@ def test_live_cockpit_arterials_scale_with_rain_and_sewer(monkeypatch) -> None:
     tot = [sc["kpis"]["flooded_arterials_total"] for sc in (light, heavy, heavy_sewer)]
     assert tot[0] <= tot[1] <= tot[2], tot
     assert _peak_depth(light) < _peak_depth(heavy) < _peak_depth(heavy_sewer)
+
+
+# ───────────────────────────── Cosmos response over the Ida timeline ─────────────────────────────
+def test_cosmos_camera_depth_is_monotone_to_the_ida_peak() -> None:
+    from vision.cosmos_transit_monitor import TRANSIT_CAMERAS, CosmosTransitAnalyzer
+
+    an = CosmosTransitAnalyzer(prefer_live=False)
+    means = []
+    for step in STEPS:  # T+0, T+7h20m, Peak T+14h10m → hours 0, 7, 14
+        ds = [an.analyze(c, hour=step // 6).estimated_depth_m for c in TRANSIT_CAMERAS]
+        means.append(sum(ds) / len(ds))
+    assert means[0] < means[1] < means[2], means
+
+
+def test_cosmos_endpoint_maps_ten_minute_step_to_storm_hour(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from api.server import create_app
+    from vision.cosmos_transit_monitor import CosmosTransitAnalyzer
+
+    seen: list[int] = []
+
+    def fake(self, url, *, camera_id, hour, max_frames, model_id=None, **_k):
+        seen.append(int(hour))
+        return {"detections": [], "peak_depth_m": 0.0, "ingestion_status": None}
+
+    monkeypatch.setattr(CosmosTransitAnalyzer, "ingest_and_analyze_video", fake)
+    c = TestClient(create_app())
+    for step, hour in ((0, 0), (44, 7), (85, 14)):
+        assert c.post("/api/cosmos/analyze", json={"step": step}).status_code == 200
+        assert seen[-1] == hour, (step, seen)

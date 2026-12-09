@@ -82,7 +82,8 @@ function frameUrl(live: boolean, snapshotId: string | null, kind: StackKind, i: 
     return `/api/nowcast/snapshots/${encodeURIComponent(snapshotId || "")}/${layer}/${i * 10}.png`;
   }
   const layer = kind === "cloud" ? "goes_ir" : "mrms_radar";
-  return `/api/historical/ida_2021/conus/${layer}/${i}.png`;
+  // v=… busts the 24 h browser cache when the Ida radar/cloud cube is regenerated (MRMS-QPE v2 rebuild)
+  return `/api/historical/ida_2021/conus/${layer}/${i}.png?v=mrms-qpe-v2`;
 }
 
 const ESRI_FALLBACK_STYLE: maplibregl.StyleSpecification = buildBasemapStyle("satellite");

@@ -2793,70 +2793,95 @@ def render_nowcast_tile_png(
     return data
 
 
-def build_ida_2021_conus_cube(*, n_steps: int = IDA_N_STEPS) -> dict[str, Any]:
-    """Full-CONUS Ida (Sept 1–2 2021) on Retina 3600×2250 — comma head + 50+ dBZ NE rainband."""
+def _ida_legacy_step_fields(Lon, Lat, base_c, base_r, s: int):
+    """Original (pre-MRMS) analytic Ida comma + NE-band field for one step. Kept ONLY to derive the committed
+    ``nyc_flood_depth`` raster so historical benchmark depths stay bit-identical to the previous release."""
+    t_hr = s * STEP_MINUTES / 60.0
+    growth = float(0.35 + 0.75 * math.exp(-((t_hr - 14.0) ** 2) / (2 * 4.5**2)))
+    cx = -90.0 + t_hr * 1.05
+    cy = 28.5 + t_hr * 0.72
+    dx = (Lon - cx) / 5.5
+    dy = (Lat - cy) / 3.2
+    ang = 0.55
+    rx = dx * math.cos(ang) + dy * math.sin(ang)
+    ry = -dx * math.sin(ang) + dy * math.cos(ang)
+    comma = np.exp(-(rx * rx * 0.55 + ry * ry * 1.6))
+    ne_boost = np.exp(-(((Lon + 74.2) / 2.4) ** 2 + ((Lat - 40.7) / 1.6) ** 2))
+    landfall = 1.0 / (1.0 + math.exp(-(t_hr - 10.0)))
+    band = ne_boost * landfall * (0.4 + 0.6 * base_c)
+    field_c = np.clip(0.55 * base_c * growth + 0.95 * comma * growth + 0.75 * band, 0, 1)
+    field_r = np.clip(
+        55.0 * growth * (0.55 * comma * (0.35 + 0.65 * base_r / 55.0) + 0.95 * band * (0.5 + 0.5 * base_c)),
+        0,
+        70,
+    )
+    if 11.0 <= t_hr <= 18.0:
+        cores = (base_c > 0.45) & (ne_boost > 0.15)
+        field_r = np.where(cores, np.maximum(field_r, 52.0 + 10.0 * base_c), field_r)
+    field_r = np.where(field_r < RADAR_DBZ_MIN, 0.0, field_r)
+    field_c = np.where(field_c < 0.08, 0.0, field_c)
+    return field_c, field_r
+
+
+def _ida_nyc_target_series() -> list[float] | None:
+    """The scene's Earth-2 P50 NYC rain (mm/hr, hourly) — the single source of truth the radar is pinned to."""
+    try:
+        from api.server import _load_raw_product_scene
+
+        d = _load_raw_product_scene(event_id="ida_2021", scenario="S01", quantile="P50")
+        series = (d.get("earth2_forcing") or {}).get("rain_mm_hr", {}).get("P50")
+        if series and len(series) >= 2:
+            return [float(v) for v in series]
+    except Exception as exc:  # pragma: no cover - environment dependent
+        logger.warning("Ida scene rain unavailable (%s): radar keeps real MRMS NYC rain", exc)
+    return None
+
+
+def build_ida_2021_conus_cube(*, n_steps: int = IDA_N_STEPS, target_nyc_mmhr_hourly: list[float] | None = None) -> dict[str, Any]:
+    """Full-CONUS Ida (T0 = 2021-09-01 12Z) 3 km cube: real archived MRMS QPE structure + modeled sub-hourly cells, spiral
+    filler, and cloud — NYC-box rain pinned to the scene's Earth-2 P50 series (see ``forecast.ida_radar``)."""
+    from forecast.ida_radar import build_ida_fields
+
     ny, nx = GEN_PNG_HEIGHT, GEN_PNG_WIDTH
     lons = np.linspace(CONUS_WEST, CONUS_EAST, nx, dtype=np.float32)
     lats = np.linspace(CONUS_SOUTH, CONUS_NORTH, ny, dtype=np.float32)
     Lon, Lat = np.meshgrid(lons, lats)
-    cloud = np.zeros((n_steps, ny, nx), dtype=np.float32)
-    radar = np.zeros((n_steps, ny, nx), dtype=np.float32)
     base_c, base_r = _hires_filament_seed(Lon, Lat, peak_dbz=55.0, dry_clear=False, seed=20210901)
-    # Ida track: Gulf → Mid-Atlantic → NYC (extratropical comma head)
-    for s in range(n_steps):
-        t_hr = s * STEP_MINUTES / 60.0  # 0..24
-        # Intensity peaks ~T+14h (step 84)
-        growth = float(0.35 + 0.75 * math.exp(-((t_hr - 14.0) ** 2) / (2 * 4.5**2)))
-        # Storm center advects NE
-        cx = -90.0 + t_hr * 1.05
-        cy = 28.5 + t_hr * 0.72
-        # Comma-head envelope (anisotropic)
-        dx = (Lon - cx) / 5.5
-        dy = (Lat - cy) / 3.2
-        # Rotate into NE–SW comma
-        ang = 0.55
-        rx = dx * math.cos(ang) + dy * math.sin(ang)
-        ry = -dx * math.sin(ang) + dy * math.cos(ang)
-        comma = np.exp(-(rx * rx * 0.55 + ry * ry * 1.6))
-        # Intense NE rainband (NJ/NYC/LI) after landfall
-        ne_boost = np.exp(-(((Lon + 74.2) / 2.4) ** 2 + ((Lat - 40.7) / 1.6) ** 2))
-        landfall = 1.0 / (1.0 + math.exp(-(t_hr - 10.0)))
-        band = ne_boost * landfall * (0.4 + 0.6 * base_c)
-        field_c = np.clip(0.55 * base_c * growth + 0.95 * comma * growth + 0.75 * band, 0, 1)
-        field_r = np.clip(
-            55.0 * growth * (0.55 * comma * (0.35 + 0.65 * base_r / 55.0) + 0.95 * band * (0.5 + 0.5 * base_c)),
-            0,
-            70,
-        )
-        # 50+ dBZ cores over Tri-State near peak
-        if 11.0 <= t_hr <= 18.0:
-            cores = (base_c > 0.45) & (ne_boost > 0.15)
-            field_r = np.where(cores, np.maximum(field_r, 52.0 + 10.0 * base_c), field_r)
-        field_r = np.where(field_r < RADAR_DBZ_MIN, 0.0, field_r)
-        field_c = np.where(field_c < 0.08, 0.0, field_c)
-        cloud[s] = field_c.astype(np.float32)
-        radar[s] = field_r.astype(np.float32)
+    if target_nyc_mmhr_hourly is None:
+        target_nyc_mmhr_hourly = _ida_nyc_target_series()
 
-    # Store Ida at gen-res CONUS (1800×1125); Retina 512 tiles upsample via bilinear on read.
-    # Full 145×3600×2250 float32 cubes OOM the API under concurrent tile load.
-    radar = np.where(radar < RADAR_DBZ_MIN, 0.0, radar).astype(np.float32)
-    cloud = np.where(cloud < 0.08, 0.0, cloud).astype(np.float32)
-    precip = _precip_from_dbz(radar)
+    # Committed Flood Depth raster = unchanged legacy NYC physics (benchmark depths must not move).
+    xs = np.where((lons >= NYC_WEST - 0.3) & (lons <= NYC_EAST + 0.3))[0]
+    ys = np.where((lats >= NYC_SOUTH - 0.3) & (lats <= NYC_NORTH + 0.3))[0]
+    win = (slice(int(ys[0]), int(ys[-1]) + 1), slice(int(xs[0]), int(xs[-1]) + 1))
+    legacy_r = np.stack(
+        [_ida_legacy_step_fields(Lon[win], Lat[win], base_c[win], base_r[win], st)[1] for st in range(n_steps)]
+    ).astype(np.float32)
+    depth, _, _ = nyc_flood_depth_cube(_precip_from_dbz(legacy_r), lons[win[1]], lats[win[0]])
+
+    fields = build_ida_fields(
+        lons, lats, n_steps=n_steps, step_minutes=STEP_MINUTES, target_nyc_mmhr_hourly=target_nyc_mmhr_hourly,
+        base_cloud=base_c, radar_dbz_min=RADAR_DBZ_MIN,
+    )
     return {
-        "engine": f"Ida_2021 full-CONUS {GEN_PNG_WIDTH}×{GEN_PNG_HEIGHT} → Retina tiles",
-        "radar_dbz": radar,
-        "cloud_cover": cloud,
-        "precip_mmhr": precip,
+        "engine": f"Ida_2021 3 km CONUS: archived MRMS QPE structure + modeled cells/cloud ({GEN_PNG_WIDTH}×{GEN_PNG_HEIGHT})",
+        "radar_dbz": fields["radar"],
+        "cloud_cover": fields["cloud"],
+        "precip_mmhr": fields["precip"],
+        "nyc_flood_depth": depth,
+        "nyc_box_mean_mmhr": fields["nyc_box_mean_mmhr"].tolist(),
+        "nyc_target_mmhr": None if fields["nyc_target_mmhr"] is None else fields["nyc_target_mmhr"].tolist(),
+        "nyc_target_source": fields["nyc_target_source"],
         "lons": lons,
         "lats": lats,
         "n_steps": n_steps,
         "step_minutes": STEP_MINUTES,
         "bounds": {"west": CONUS_WEST, "south": CONUS_SOUTH, "east": CONUS_EAST, "north": CONUS_NORTH},
-        "valid_time_utc": "2021-09-01T16:00:00-04:00",
+        "valid_time_utc": "2021-09-01T12:00:00+00:00",
         "observation_window": {
-            "t0_utc": "2021-09-01T16:00:00-04:00",
-            "t_minus_10m_utc": "2021-09-01T15:50:00-04:00",
-            "source": "ida_2021_conus_modeled",
+            "t0_utc": "2021-09-01T12:00:00+00:00",
+            "t_minus_10m_utc": "2021-09-01T11:50:00+00:00",
+            "source": "ida_2021_mrms_qpe_archive+modeled_subhourly",
         },
     }
 
@@ -2879,8 +2904,7 @@ def ensure_ida_2021_icechunk(*, force: bool = False) -> str:
         except Exception:
             pass
     cube = build_ida_2021_conus_cube()
-    depth, _, _ = nyc_flood_depth_cube(cube["precip_mmhr"], cube["lons"], cube["lats"])
-    payload = {**cube, "nyc_flood_depth": depth, "lead_minutes": list(range(0, IDA_N_STEPS * STEP_MINUTES, STEP_MINUTES))}
+    payload = {**cube, "lead_minutes": list(range(0, IDA_N_STEPS * STEP_MINUTES, STEP_MINUTES))}
     sid = commit_stormscope_snapshot(payload)
     try:
         meta_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2891,6 +2915,10 @@ def ensure_ida_2021_icechunk(*, force: bool = False) -> str:
                     "n_steps": IDA_N_STEPS,
                     "grid": [GEN_PNG_HEIGHT, GEN_PNG_WIDTH],
                     "tile_retina_px": TILE_PX,
+                    "radar_version": "mrms-qpe-v2",
+                    "nyc_target_source": cube.get("nyc_target_source"),
+                    "nyc_target_mmhr": cube.get("nyc_target_mmhr"),
+                    "nyc_box_mean_mmhr": cube.get("nyc_box_mean_mmhr"),
                 }
             ),
             encoding="utf-8",
