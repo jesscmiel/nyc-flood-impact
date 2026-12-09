@@ -1051,20 +1051,20 @@ def nyc_flood_depth_cube(
     *,
     n: int = 64,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """NYC depth (m) from forecast precip: 10-min runoff minus a 15 mm/hr drain."""
+    """NYC depth (m) from forecast precip (mm/hr per 10-min step) via the shared sewer-capacity ponding model."""
     precip = np.asarray(precip_mmhr, dtype=np.float32)
     src_lons = np.asarray(lons, dtype=np.float32)
     src_lats = np.asarray(lats, dtype=np.float32)
     dst_lons = np.linspace(NYC_WEST, NYC_EAST, n, dtype=np.float32)
     dst_lats = np.linspace(NYC_SOUTH, NYC_NORTH, n, dtype=np.float32)
-    depth = np.zeros((precip.shape[0], n, n), dtype=np.float32)
-    acc_mm = np.zeros((n, n), dtype=np.float32)
-    dt_h = STEP_MINUTES / 60.0
-    drain_mm = 15.0 * dt_h
-    for i in range(precip.shape[0]):
-        sampled = _sample_to_grid(precip[i], src_lons, src_lats, dst_lons, dst_lats)
-        acc_mm = np.clip(acc_mm + sampled * dt_h * 0.85 - drain_mm, 0.0, 2500.0)
-        depth[i] = acc_mm / 1000.0
+    # Same physics as the Live flood cells (rain → sewer-capacity excess → ponding, DEM terrain multiplier) so the
+    # Flood Depth raster and the cells/arterials/breaches can never disagree. The pre-rendered raster is the
+    # sewer-0 % baseline (the UI sewer slider rescales cells/assets, not committed PNG frames).
+    from forcing.live_stormscope import flood_depth_from_rain, terrain_susceptibility
+
+    rain = np.stack([_sample_to_grid(precip[i], src_lons, src_lats, dst_lons, dst_lats) for i in range(precip.shape[0])])
+    terr = terrain_susceptibility(np.broadcast_to(dst_lons[None, :], (n, n)), np.broadcast_to(dst_lats[:, None], (n, n)))
+    depth = flood_depth_from_rain(rain, dt_h=STEP_MINUTES / 60.0, clog_pct=0.0, tide_m=0.0, terrain=terr)
     return depth, dst_lons, dst_lats
 
 
@@ -2307,7 +2307,7 @@ def _payload_from_disk_snapshot() -> dict[str, Any] | None:
         "nyc_peak_radar_dbz": round(nyc_peak, 2),
         "peak_hour": int(np.argmax(radar.max(axis=(1, 2))) * STEP_MINUTES / 60.0) if radar.size else 0,
         "peak_step": int(np.argmax(radar.max(axis=(1, 2)))) if radar.size else 0,
-        "dry_clear": bool(man.get("dry_clear")) or nyc_peak < 15.0,
+        "dry_clear": nyc_peak < 15.0,
         "dry_nyc": nyc_peak < 15.0,
         "skill_window_hours": [0, 2],
         "latency_ms": 0.0,
@@ -2442,7 +2442,8 @@ def _build_nowcast_payload(
 
     nyc_peak = _nyc_peak_dbz(radar, raw["lons"], raw["lats"])
     # Strict dry gate over NYC: <15 dBZ → zero precip locally (flood coupling uses this)
-    dry_nyc = dry_clear or nyc_peak < 15.0
+    # Gate on what StormScope predicts over NYC; NWS "right now" QPF must not veto a later StormScope front.
+    dry_nyc = nyc_peak < 15.0
 
     # Live tiles/frames always cover full CONUS; DiT NE crop is embedded if present
     display_bounds = {
@@ -2509,7 +2510,7 @@ def _build_nowcast_payload(
         "nyc_peak_radar_dbz": round(nyc_peak, 2),
         "peak_hour": int(np.argmax(radar.max(axis=(1, 2))) * STEP_MINUTES / 60.0) if radar.size else 0,
         "peak_step": int(np.argmax(radar.max(axis=(1, 2)))) if radar.size else 0,
-        "dry_clear": dry_clear,
+        "dry_clear": dry_nyc,  # StormScope-derived (see dry_nyc), not the NWS now-cast
         "dry_nyc": dry_nyc,
         "skill_window_hours": [0, 2],
         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),

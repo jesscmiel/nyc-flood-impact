@@ -79,16 +79,18 @@ export function WeatherWidget({ mode, hour, stepMinutes, eventId, scene }: Weath
   const isLive = mode === "live";
   const stepIdx = Math.max(0, Math.min((histSeries?.rain?.length || 145) - 1, Math.round(leadM / 10)));
   const liveFallback = scene?.live_status;
+  // Live: NYC rain = StormScope anchor-tile NYC mean at the scrubbed 10-min lead (mm/hr); NWS now-cast is only the
+  // fallback before a snapshot exists. Tide = CO-OPS observed (held over the horizon — no invented surge).
+  const liveRainSeries = (liveFallback?.qpf_mmhr_hourly ?? liveFallback?.qpf_hourly) as number[] | undefined;
+  const liveStep = Math.max(0, Math.min((liveRainSeries?.length ?? 1) - 1, Math.round(leadM / 10)));
   const rainNowMm = isLive
-    ? Number(wx?.qpf_mmhr ?? liveFallback?.qpf_mmhr ?? 0)
+    ? Number(liveRainSeries?.[liveStep] ?? liveFallback?.qpf_mmhr ?? wx?.qpf_mmhr ?? 0)
     : Number(histSeries?.rain?.[stepIdx] ?? wx?.qpf_mmhr ?? 0);
-  const qpfIn = isLive
-    ? Number(wx?.qpf_in_hr ?? liveFallback?.qpf_in_hr ?? rainNowMm / 25.4)
-    : rainNowMm / 25.4;
+  const qpfIn = rainNowMm / 25.4;
   const surgeM = isLive
-    ? Number(wx?.observed_tide_m ?? liveFallback?.observed_tide_m ?? 0)
+    ? Number(liveFallback?.surge_hourly_m?.[liveStep] ?? wx?.observed_tide_m ?? liveFallback?.observed_tide_m ?? 0)
     : Number(histSeries?.surge?.[stepIdx] ?? wx?.observed_tide_m ?? 0);
-  const tideFt = isLive ? (wx?.tide_ft ?? surgeM * 3.28084) : surgeM * 3.28084;
+  const tideFt = surgeM * 3.28084;
   const live = scene?.live_status;
   const tempF =
     wx?.temp_f ??
@@ -108,10 +110,15 @@ export function WeatherWidget({ mode, hour, stepMinutes, eventId, scene }: Weath
     ? wx?.header || "LIVE · KNYC / BATTERY PARK"
     : wx?.header || `HIST · ${stormLabel} · ${tLabel}`;
 
-  const hyeto = (isLive ? wx?.qpf_hourly : histSeries?.rain || wx?.qpf_hourly) || Array.from({ length: 145 }, () => 0);
+  const hyeto = (isLive ? liveRainSeries ?? wx?.qpf_hourly : histSeries?.rain || wx?.qpf_hourly) || Array.from({ length: 145 }, () => 0);
   // Compact hyetograph: show ~25 hour-bucket maxes for the card bars
   const bars = useMemo(() => {
-    if (isLive) return hyeto.slice(0, 13);
+    if (isLive) {
+      // StormScope NYC series is 10-min: show hourly maxima so bars stay readable (≤ 6 bars for the 3–6 h horizon)
+      const hb: number[] = [];
+      for (let i = 0; i < hyeto.length; i += 6) hb.push(Math.max(...hyeto.slice(i, i + 6).map((v) => Number(v) || 0)));
+      return hb.slice(0, 13);
+    }
     const out: number[] = [];
     for (let h = 0; h < 25; h++) {
       const i0 = h * 6;

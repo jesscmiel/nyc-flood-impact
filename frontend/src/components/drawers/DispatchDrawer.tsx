@@ -73,7 +73,8 @@ export function DispatchDrawer({
         scenario,
         quantile,
         sewer_clogging: sewer,
-        hour,
+        hour: Math.min(24, Math.floor(hour / 6)),
+        step: hour, // timeline.hour is a 10-minute frame index, not an hour
         vehicle_type: vehicle,
         apply_active_intervention: useIntervention,
       });

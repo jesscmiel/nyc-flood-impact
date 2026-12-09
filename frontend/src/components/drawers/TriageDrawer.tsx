@@ -93,7 +93,7 @@ export function TriageDrawer({
         {filter === "breaches" ? (
           <>
             <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-slate-500">
-              Top 8 Critical Breaches @ T+{currentHour}h
+              Top 8 Critical Breaches @ T+{Math.floor((currentHour * 10) / 60)}h{String((currentHour * 10) % 60).padStart(2, "0")}m
             </p>
             <table className="w-full border-collapse font-mono text-[11px]">
               <thead>

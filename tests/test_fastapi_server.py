@@ -378,6 +378,19 @@ def test_live_dry_weather_gate_zeros_flood(monkeypatch) -> None:
             "fetch_ms": 1.0,
         }
 
+    import numpy as np
+
+    import forecast.stormscope_nowcast as snc
+
+    n = 19
+    dry_ss = {
+        "engine": "TEST dry StormScope", "lons": np.linspace(-75.5, -72.5, 60, dtype=np.float32),
+        "lats": np.linspace(39.8, 41.6, 40, dtype=np.float32), "radar_dbz": np.zeros((n, 40, 60), np.float32),
+        "precip_mmhr": np.zeros((n, 40, 60), np.float32), "n_steps": n, "lead_minutes": [10 * i for i in range(n)],
+        "valid_time_utc": "2026-12-09T20:00:00+00:00", "dry_clear": True, "latency_ms": 1.0,
+    }
+    # dry gating is driven by the StormScope NYC radar (NWS "now" can no longer veto/force it)
+    monkeypatch.setattr(snc, "generate_nowcast_frames", lambda **_k: dry_ss)
     monkeypatch.setattr(lss, "fetch_live_nyc_conditions", _dry)
     lss._LIVE_SCENE_CACHE["ts"] = 0.0
     lss._LIVE_SCENE_CACHE["payload"] = None

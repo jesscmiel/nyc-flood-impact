@@ -144,6 +144,7 @@ export interface LiveStatus {
   qpf_mmhr?: number;
   qpf_in_hr?: number;
   qpf_hourly?: number[];
+  qpf_mmhr_hourly?: number[];
   surge_hourly_m?: number[];
   short_forecast?: string;
   nexrad_tiles?: string;
@@ -177,6 +178,7 @@ export interface WeatherLiveResponse {
   qpf_mmhr?: number;
   qpf_in_hr?: number;
   qpf_hourly?: number[];
+  qpf_mmhr_hourly?: number[];
   surge_hourly_m?: number[];
   observed_tide_m?: number;
   tide_ft?: number;
@@ -378,6 +380,7 @@ export interface CosmosAnalyzeBody {
   route_id?: string;
   camera_id?: string | null;
   hour?: number;
+  step?: number;
   max_frames?: number;
   event_id?: string;
   model_id?: CosmosModelId | string;
@@ -440,6 +443,8 @@ export interface RoutingOptimizeBody {
   quantile: Quantile;
   sewer_clogging: number;
   hour: number;
+  /** 10-minute timeline frame (Historical 0..144, Live 0..n-1) — authoritative over ``hour``. */
+  step?: number;
   vehicle_type: VehicleType;
   apply_active_intervention: boolean;
 }

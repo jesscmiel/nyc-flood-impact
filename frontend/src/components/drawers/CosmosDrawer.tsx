@@ -64,7 +64,8 @@ export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
       const res = await cosmosAnalyze({
         source_url: url ?? (sourceUrl.trim() || undefined),
         route_id: routeId,
-        hour,
+        hour: Math.min(24, Math.floor(hour / 6)),
+        step: hour,
         max_frames: 10,
         event_id: eventId,
         model_id: modelId,
