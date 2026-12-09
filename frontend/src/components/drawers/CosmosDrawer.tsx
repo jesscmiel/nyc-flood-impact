@@ -1,0 +1,306 @@
+import { useMemo, useState } from "react";
+import { Loader2, X } from "lucide-react";
+import { cosmosAnalyze } from "@/lib/api";
+import type { CosmosAnalyzeResult, CosmosDetection, CosmosModelId } from "@/lib/types";
+
+export interface CosmosDrawerProps {
+  hour: number;
+  onClose: () => void;
+  eventId: string;
+}
+
+const DEMO_YT = "https://www.youtube.com/watch?v=P6Sqi2XoPJY";
+
+const MODEL_PILLS: { id: CosmosModelId; label: string }[] = [
+  { id: "nvidia/Cosmos-Reason2-2B", label: "Cosmos-Reason2-2B (RTX 4090)" },
+];
+
+export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
+  const [routeId, setRouteId] = useState("B61");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [modelId, setModelId] = useState<CosmosModelId>("nvidia/Cosmos-Reason2-2B");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<CosmosAnalyzeResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [frameIdx, setFrameIdx] = useState(0);
+  const [cotOpen, setCotOpen] = useState(false);
+
+  const detections = result?.detections ?? [];
+  const active: CosmosDetection | undefined = detections[frameIdx] ?? detections[0];
+  const activeBadge =
+    result?.model_badge ||
+    result?.model_label ||
+    MODEL_PILLS.find((m) => m.id === (result?.model_id || modelId))?.label ||
+    modelId;
+
+  const banner = useMemo(() => {
+    const status = result?.ingestion_status as Record<string, unknown> | undefined;
+    if (result?.ingestion_banner) return String(result.ingestion_banner);
+    if (!status) return null;
+    const st = String(status.source_type || "");
+    const title = String(status.video_title || "clip");
+    const res = String(status.resolution || "");
+    const n = Number(status.total_frames_extracted || detections.length || 0);
+    if (st === "fallback_synthetic" && status.error_reason) {
+      return `FALLBACK SYNTHETIC · ${status.error_reason}`;
+    }
+    if (st.startsWith("youtube")) {
+      return `LIVE YOUTUBE INGESTED · ${title} · ${res} · ${n} Frames Extracted`;
+    }
+    return `${st.toUpperCase()} · ${title} · ${res} · ${n} Frames`;
+  }, [result, detections.length]);
+
+  const bannerTone =
+    String((result?.ingestion_status as Record<string, unknown> | undefined)?.source_type || "").includes(
+      "fallback",
+    )
+      ? "border-amber-500/40 bg-amber-950/50 text-amber-100"
+      : "border-emerald-500/40 bg-emerald-950/40 text-emerald-100";
+
+  async function runAnalyze(url?: string) {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await cosmosAnalyze({
+        source_url: url ?? (sourceUrl.trim() || undefined),
+        route_id: routeId,
+        hour,
+        max_frames: 10,
+        event_id: eventId,
+        model_id: modelId,
+      });
+      setResult(res);
+      const best =
+        typeof res.best_flood_frame_index === "number"
+          ? res.best_flood_frame_index
+          : typeof res.worst_frame_index === "number"
+            ? res.worst_frame_index
+            : 0;
+      setFrameIdx(Math.max(0, best));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setResult(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <aside className="desk-drawer right-3 top-24 w-[min(460px,92vw)]">
+      <div className="flex items-center justify-between border-b border-desk-border px-3 py-2">
+        <h2 className="text-sm font-semibold text-cyan-100">Cosmos Live Cams</h2>
+        <button type="button" className="desk-btn !px-1.5" onClick={onClose} aria-label="Close">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="space-y-3 overflow-y-auto p-3 text-xs">
+        <div>
+          <p className="mb-1 text-slate-500">Cosmos model</p>
+          <div className="flex flex-wrap gap-1">
+            {MODEL_PILLS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`rounded border px-2 py-1 font-mono text-[10px] ${
+                  modelId === m.id
+                    ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-100"
+                    : "border-desk-border bg-slate-900 text-slate-400"
+                }`}
+                onClick={() => setModelId(m.id)}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <label className="block">
+          <span className="text-slate-500">Route / corridor</span>
+          <input
+            className="mt-1 w-full rounded border border-desk-border bg-slate-900 px-2 py-1.5 font-mono text-slate-200"
+            value={routeId}
+            onChange={(e) => setRouteId(e.target.value)}
+          />
+        </label>
+
+        <label className="block">
+          <span className="text-slate-500">YouTube URL</span>
+          <input
+            className="mt-1 w-full rounded border border-desk-border bg-slate-900 px-2 py-1.5 font-mono text-slate-200"
+            placeholder="https://www.youtube.com/watch?v=…"
+            value={sourceUrl}
+            onChange={(e) => setSourceUrl(e.target.value)}
+          />
+        </label>
+
+        <button
+          type="button"
+          className="desk-btn w-full justify-center text-left"
+          onClick={() => {
+            setSourceUrl(DEMO_YT);
+            void runAnalyze(DEMO_YT);
+          }}
+        >
+          NYC Street Flooding Demo Clip (P6Sqi2XoPJY)
+        </button>
+
+        <button
+          type="button"
+          className="desk-btn desk-btn-primary w-full justify-center"
+          onClick={() => void runAnalyze()}
+          disabled={loading}
+        >
+          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          Download &amp; Analyze Video
+        </button>
+
+        {banner ? <p className={`rounded border p-2 font-mono text-[11px] ${bannerTone}`}>{banner}</p> : null}
+        {error ? (
+          <p className="rounded border border-red-500/40 bg-red-950/40 p-2 text-red-200">{error}</p>
+        ) : null}
+
+        {detections.length > 0 ? (
+          <>
+            <div>
+              <p className="mb-1 text-slate-500">Frame filmstrip</p>
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {detections.map((d, i) => {
+                  const thumb = d.annotated_frame_b64 || d.raw_frame_b64;
+                  return (
+                    <button
+                      key={`f-${i}`}
+                      type="button"
+                      className={`shrink-0 rounded border p-0.5 ${
+                        i === frameIdx ? "border-cyan-400" : "border-desk-border"
+                      }`}
+                      onClick={() => setFrameIdx(i)}
+                    >
+                      {thumb ? (
+                        <img
+                          alt={`Frame ${i + 1}`}
+                          className="h-14 w-20 object-cover"
+                          src={`data:image/png;base64,${thumb}`}
+                        />
+                      ) : (
+                        <div className="flex h-14 w-20 items-center justify-center bg-slate-900 text-[10px] text-slate-500">
+                          F{i + 1}
+                        </div>
+                      )}
+                      <div className="truncate px-0.5 text-[9px] text-slate-400">
+                        {d.timestamp_label || `F${i + 1}`}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {active ? (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <p className="mb-1 text-slate-500">Raw ingested frame</p>
+                    {active.raw_frame_b64 ? (
+                      <img
+                        alt="Raw frame"
+                        className="w-full rounded border border-desk-border"
+                        src={`data:image/png;base64,${active.raw_frame_b64}`}
+                      />
+                    ) : (
+                      <p className="text-slate-500">No raw frame</p>
+                    )}
+                  </div>
+                  <div>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <p className="text-slate-500">Annotated detection</p>
+                      <span className="rounded border border-cyan-500/40 bg-cyan-950/50 px-1.5 py-0.5 font-mono text-[9px] text-cyan-200">
+                        {activeBadge}
+                      </span>
+                    </div>
+                    {active.annotated_frame_b64 ? (
+                      <img
+                        alt="Annotated frame"
+                        className="w-full rounded border border-desk-border"
+                        src={`data:image/png;base64,${active.annotated_frame_b64}`}
+                      />
+                    ) : (
+                      <p className="text-slate-500">No annotated frame</p>
+                    )}
+                  </div>
+                </div>
+
+                {String(active.hazard_class || "").includes("REJECTED") ||
+                String((active.scene as Record<string, unknown> | undefined)?.status || "") ===
+                  "REJECTED_NON_STREET" ? (
+                  <p
+                    className="rounded border border-amber-500/40 bg-amber-950/40 p-2 font-mono text-[11px] text-amber-100"
+                    data-testid="cosmos-rejected"
+                  >
+                    REJECTED_NON_STREET ·{" "}
+                    {String(
+                      (active.scene as Record<string, unknown> | undefined)?.summary ||
+                        "Non-street / studio / cabin frame rejected by Cosmos-Reason2-2B",
+                    )}
+                  </p>
+                ) : null}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <Card title="Scene" data={active.scene} />
+                  <Card title="Water" data={active.water} />
+                  <Card title="Safety Hazard" data={active.safety_hazard} />
+                  <Card title="Physical Mechanism" data={active.mechanism} />
+                </div>
+
+                <button
+                  type="button"
+                  className="desk-btn w-full justify-between"
+                  onClick={() => setCotOpen((v) => !v)}
+                >
+                  Chain-of-Thought Reasoning
+                  <span className="text-slate-500">{cotOpen ? "▾" : "▸"}</span>
+                </button>
+                {cotOpen ? (
+                  <pre className="max-h-40 overflow-auto rounded border border-desk-border bg-slate-950/80 p-2 font-mono text-[10px] text-slate-300 whitespace-pre-wrap">
+                    {active.reasoning_trace || "—"}
+                  </pre>
+                ) : null}
+
+                <p className="font-mono text-cyan-300">
+                  Depth {Number(active.estimated_depth_m ?? 0).toFixed(2)} m ·{" "}
+                  {active.passability || active.hazard_class || "—"}
+                </p>
+
+                <button type="button" className="desk-btn desk-btn-primary w-full justify-center">
+                  Assimilate Video Depth into SFINCS Nowcast
+                </button>
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </aside>
+  );
+}
+
+function Card({ title, data }: { title: string; data?: Record<string, unknown> }) {
+  return (
+    <div className="rounded border border-desk-border bg-slate-950/60 p-2">
+      <p className="mb-1 font-semibold text-cyan-100/90">{title}</p>
+      {data && Object.keys(data).length ? (
+        <ul className="space-y-0.5 text-[10px] text-slate-300">
+          {Object.entries(data)
+            .slice(0, 6)
+            .map(([k, v]) => (
+              <li key={k}>
+                <span className="text-slate-500">{k}: </span>
+                {typeof v === "object" ? JSON.stringify(v) : String(v)}
+              </li>
+            ))}
+        </ul>
+      ) : (
+        <p className="text-[10px] text-slate-500">—</p>
+      )}
+    </div>
+  );
+}

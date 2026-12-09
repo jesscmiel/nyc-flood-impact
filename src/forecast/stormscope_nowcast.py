@@ -1339,6 +1339,8 @@ def nowcast_status_dict() -> dict[str, Any]:
         "t_minus_10m_utc": obs.get("t_minus_10m_utc") or pipe.get("t_minus_10m_utc"),
         "t0_utc": obs.get("t0_utc") or pipe.get("t0_utc"),
         "steps_ready": steps_ready,
+        "tiles_done": pipe.get("tiles_done"),
+        "tiles_total": pipe.get("tiles_total"),
         "running": bool(pipe.get("running")),
         "error": pipe.get("error"),
         "n_steps": n_serv,
@@ -1476,99 +1478,21 @@ class _CanvasRegridder:
         self.w = np.where(wsum > 0, w / np.maximum(wsum, 1e-12), 0.0).astype(np.float32)
         self.inside = (valid[:, 0]).reshape(LON.shape)
 
-    def __call__(self, field: np.ndarray) -> np.ndarray:
-        """model-grid field (H,W) → full CONUS canvas (FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH), zeros outside the domain."""
+    def window(self, field: np.ndarray) -> np.ndarray:
+        """model-grid field (H,W) → this tile's canvas window (y0:y1, x0:x1), zeros outside the domain."""
         flat = np.asarray(field, dtype=np.float32).ravel()
         sub = (flat[self.idx] * self.w).sum(axis=1).reshape(self.y1 - self.y0, self.x1 - self.x0)
-        sub = np.where(self.inside, sub, 0.0)
+        return np.where(self.inside, sub, 0.0).astype(np.float32)
+
+    def __call__(self, field: np.ndarray) -> np.ndarray:
+        """model-grid field (H,W) → full CONUS canvas (FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH), zeros outside the domain."""
+        sub = self.window(field)
         out = np.zeros((FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH), dtype=np.float32)
         out[self.y0 : self.y1, self.x0 : self.x1] = sub
         return out
 
 
 PATCH_TAPER_DEG = 1.5  # cosine blend width between the 3 km model patch and the CONUS observation background
-
-
-def _canvas_axes() -> tuple[np.ndarray, np.ndarray]:
-    return (
-        np.linspace(CONUS_WEST, CONUS_EAST, FRAME_PNG_WIDTH, dtype=np.float64),
-        np.linspace(CONUS_SOUTH, CONUS_NORTH, FRAME_PNG_HEIGHT, dtype=np.float64),
-    )
-
-
-def _regular_grid_to_canvas(field: np.ndarray, lat1d: np.ndarray, lon1d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Separable bilinear resample of a regular lat/lon grid (e.g. MRMS 0.01°) onto the CONUS canvas."""
-    lat = np.asarray(lat1d, dtype=np.float64).ravel()
-    lon = ((np.asarray(lon1d, dtype=np.float64).ravel() + 180.0) % 360.0) - 180.0
-    f = np.asarray(field, dtype=np.float32)
-    if lat[0] > lat[-1]:
-        lat, f = lat[::-1], f[::-1]
-    if lon[0] > lon[-1]:
-        lon, f = lon[::-1], f[:, ::-1]
-    lons_c, lats_c = _canvas_axes()
-    inb_y = (lats_c >= lat[0]) & (lats_c <= lat[-1])
-    inb_x = (lons_c >= lon[0]) & (lons_c <= lon[-1])
-    fy = np.interp(lats_c, lat, np.arange(lat.size))
-    fx = np.interp(lons_c, lon, np.arange(lon.size))
-    y0 = np.clip(np.floor(fy).astype(np.int64), 0, lat.size - 2); wy = (fy - y0).astype(np.float32)[:, None]
-    x0 = np.clip(np.floor(fx).astype(np.int64), 0, lon.size - 2); wx = (fx - x0).astype(np.float32)[None, :]
-    f = np.nan_to_num(f, nan=0.0)
-    tmp = f[y0] * (1.0 - wy) + f[y0 + 1] * wy              # (H_out, W_in)
-    out = tmp[:, x0] * (1.0 - wx) + tmp[:, x0 + 1] * wx    # (H_out, W_out)
-    valid = inb_y[:, None] & inb_x[None, :]
-    return np.where(valid, out, 0.0).astype(np.float32), valid
-
-
-def _swath_to_canvas(field: np.ndarray, lat2d: np.ndarray, lon2d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Splat a native geostationary swath onto the canvas (count-weighted), then fill pin-holes with a 5×5 mean."""
-    from scipy.ndimage import uniform_filter
-
-    H, W = FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH
-    lat = np.asarray(lat2d, dtype=np.float64)
-    lon = ((np.asarray(lon2d, dtype=np.float64) + 180.0) % 360.0) - 180.0
-    val = np.asarray(field, dtype=np.float64)
-    iy = np.rint((lat - CONUS_SOUTH) / (CONUS_NORTH - CONUS_SOUTH) * (H - 1))
-    ix = np.rint((lon - CONUS_WEST) / (CONUS_EAST - CONUS_WEST) * (W - 1))
-    ok = np.isfinite(iy) & np.isfinite(ix) & np.isfinite(val) & (iy >= 0) & (iy < H) & (ix >= 0) & (ix < W)
-    flat = (iy[ok].astype(np.int64) * W + ix[ok].astype(np.int64))
-    ssum = np.bincount(flat, weights=val[ok], minlength=H * W).reshape(H, W)
-    cnt = np.bincount(flat, minlength=H * W).reshape(H, W).astype(np.float64)
-    s5, c5 = uniform_filter(ssum, 5, mode="constant"), uniform_filter(cnt, 5, mode="constant")
-    out = np.where(cnt > 0, ssum / np.maximum(cnt, 1), np.where(c5 > 1e-9, s5 / np.maximum(c5, 1e-9), 0.0))
-    return out.astype(np.float32), (c5 > 1e-9)
-
-
-def _build_conus_background(
-    goes_tb: np.ndarray, goes_lat: np.ndarray, goes_lon: np.ndarray,
-    mrms_refc: np.ndarray | None, mrms_lat: np.ndarray | None, mrms_lon: np.ndarray | None,
-) -> dict[str, np.ndarray]:
-    """Real t0 GOES-19 + MRMS observation on the full CONUS canvas (swath edges tapered by valid-data mask)."""
-    cloud_raw = _tb_to_cloud_norm(goes_tb)
-    cloud, cvalid = _swath_to_canvas(cloud_raw, goes_lat, goes_lon)
-    cloud = np.where(cloud < 0.08, 0.0, cloud) * _valid_data_weight(cvalid, erode_px=6, sigma_px=10.0)
-    if mrms_refc is not None:
-        radar, rvalid = _regular_grid_to_canvas(mrms_refc, mrms_lat, mrms_lon)
-        radar = np.where(np.isfinite(radar), np.clip(radar, 0, 75), 0.0)
-        radar = np.where(radar < RADAR_DBZ_MIN, 0.0, radar) * _valid_data_weight(rvalid, erode_px=6, sigma_px=10.0)
-    else:
-        radar = np.zeros_like(cloud)
-    return {"cloud": cloud.astype(np.float32), "radar": radar.astype(np.float32)}
-
-
-def _cosine_patch_weight(regrid: "_CanvasRegridder", taper_deg: float = PATCH_TAPER_DEG) -> np.ndarray:
-    """1 deep inside the model patch → 0 at its edge, over ``taper_deg`` degrees, with a raised-cosine ramp."""
-    from scipy.ndimage import distance_transform_edt
-
-    dlon = (CONUS_EAST - CONUS_WEST) / (FRAME_PNG_WIDTH - 1)
-    dlat = (CONUS_NORTH - CONUS_SOUTH) / (FRAME_PNG_HEIGHT - 1)
-    # edge-pad so the patch running off the canvas (east of −66°) is not treated as a boundary
-    inside = np.pad(regrid.inside, 1, mode="edge")
-    d = distance_transform_edt(inside, sampling=(dlat, dlon))[1:-1, 1:-1]
-    t = np.clip(d / max(taper_deg, 1e-6), 0.0, 1.0)
-    w_win = (0.5 * (1.0 - np.cos(np.pi * t))).astype(np.float32)
-    w = np.zeros((FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH), dtype=np.float32)
-    w[regrid.y0 : regrid.y1, regrid.x0 : regrid.x1] = w_win
-    return w
 
 
 def _drop_compiled_graphs() -> None:
@@ -1622,12 +1546,244 @@ def inference_preset() -> dict[str, Any]:
     }
 
 
-def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
-    """Real earth2studio StormScope GOES+MRMS 10-min rollout (0 → +6h, 36 autoregressive steps).
+# ── Multi-tile coast-to-coast StormScope ─────────────────────────────────────────────────────────────────
+# The flash checkpoint's native grid is the full 3 km HRRR CONUS grid (1024×1792, Lambert). ``set_domain``
+# can only crop it by lat/lon rectangles (variable shapes ⇒ torch.compile re-specialisation), so tiles are
+# instead exact *native-pixel windows* of identical shape: one compiled graph serves every tile.
+NATIVE_GRID_SHAPE = (1024, 1792)
+ANCHOR_WINDOW = (452, 920, 1292, 1772)  # == set_domain(36,46,-82,-68, padding=5): lat 33.2–48.5, lon −84.2…−63.5
+ANCHOR_REGION = (36.0, 46.0, -82.0, -68.0)
+TILE_SHAPE = (468, 480)
+# (y0, x0) native-pixel origins of the non-anchor tiles; planned offline so that anchor+tiles give
+# partition-of-unity coverage (sum of cosine weights ≥ 1) over land CONUS + 1° with ≥ 2° footprint overlap.
+CONUS_TILE_ORIGINS: tuple[tuple[int, int], ...] = ((556, 168), (504, 588), (168, 924), (168, 504), (252, 84), (504, 924), (84, 1092), (0, 672), (504, 84), (84, 336))
 
-    Returns the model output plus an ``inference`` provenance block. Raises
-    :class:`StormScopeInferenceError` on any failure — callers must NOT substitute synthetic fields.
+
+def _tile_name(lat: float, lon: float) -> str:
+    ns = "South/Gulf" if lat < 33 else ("North" if lat > 42 else "Central")
+    we = "West" if lon < -108 else ("Plains" if lon < -94 else ("Midwest" if lon < -84 else "East"))
+    return f"{ns}-{we}"
+
+
+def _tile_domain(base: Any, y0: int, y1: int, x0: int, x1: int) -> Any:
+    """Flash ``set_domain`` for an exact native-pixel window (shares the base's compiled expert weights)."""
+    from copy import copy
+
+    import numpy as _np
+    from torch import nn
+
+    from earth2studio.models.nn.stormscope_flash import RegionInfo
+
+    m = copy(base)
+    m._buffers = base._buffers.copy()
+    m._modules = base._modules.copy()
+    m._parameters = base._parameters.copy()
+    m._non_persistent_buffers_set = base._non_persistent_buffers_set.copy()
+    m.stage_models = nn.ModuleList(base.stage_models)
+    m.model_spec = [stage.copy() for stage in base.model_spec]
+    m.sampler_args = base.sampler_args.copy()
+    for name in ("input_times", "output_times", "variables", "conditioning_variables", "glm_variables"):
+        value = getattr(base, name, None)
+        if value is not None:
+            setattr(m, name, value.copy())
+    m.input_interp = None
+    m.conditioning_interp = None
+    if hasattr(m, "glm_interp"):
+        m.glm_interp = None
+    m._flash_plan = None
+    m._flash_plan_sources = ()
+    m.region_info = RegionInfo(None, (y0, y1, x0, x1), (y0, y1, x0, x1), _np.ones((y1 - y0, x1 - x0), bool), (0, 0, 0, 0))
+    for name in ("latitudes", "longitudes", "valid_mask", "conditioning_valid_mask", "topo", "nexrad_proximity", "mrms_coverage_mask"):
+        value = m._buffers.get(name)
+        if value is not None:
+            m.register_buffer(name, value[y0:y1, x0:x1].clone())
+    m.y = m.y[y0:y1].copy()
+    m.x = m.x[x0:x1].copy()
+    m._lat_cpu_copy = m.latitudes.detach().cpu().numpy()
+    m._lon_cpu_copy = m.longitudes.detach().cpu().numpy()
+    return m
+
+
+def _tile_weight_map(regrid: "_CanvasRegridder", valid: np.ndarray, taper_deg: float = PATCH_TAPER_DEG) -> np.ndarray:
+    """Raised-cosine weight on the tile's canvas window: 0 at the edge of the *valid-data* footprint → 1 at ``taper_deg`` inside.
+
+    ``valid`` is the model's own data-validity mask on the tile grid (GOES scan coverage / MRMS radar coverage), so tile
+    seams AND ocean/Mexico/Canada data edges taper identically — no hard box and no bright rim.
     """
+    from scipy.ndimage import distance_transform_edt
+
+    v = regrid.window(valid.astype(np.float32)) > 0.5
+    v &= regrid.inside
+    dlat = (CONUS_NORTH - CONUS_SOUTH) / (FRAME_PNG_HEIGHT - 1)
+    dlon = (CONUS_EAST - CONUS_WEST) / (FRAME_PNG_WIDTH - 1)
+    lat0 = 0.5 * (regrid.bounds["south"] + regrid.bounds["north"])
+    km = (dlat * 111.0, dlon * 111.0 * math.cos(math.radians(lat0)))
+    # 1-px frame: a window side that is cut by the CANVAS edge continues as footprint (True, no taper there);
+    # every other side is the tile's own edge, so the frame is False and the taper starts right at the boundary.
+    pv = np.pad(v, 1, mode="constant", constant_values=False)
+    if regrid.y0 == 0:
+        pv[0, :] = True
+    if regrid.y1 >= FRAME_PNG_HEIGHT:
+        pv[-1, :] = True
+    if regrid.x0 == 0:
+        pv[:, 0] = True
+    if regrid.x1 >= FRAME_PNG_WIDTH:
+        pv[:, -1] = True
+    d = distance_transform_edt(pv, sampling=km)[1:-1, 1:-1]
+    t = np.clip(d / max(taper_deg * 111.0, 1e-6), 0.0, 1.0)
+    return (0.5 * (1.0 - np.cos(np.pi * t))).astype(np.float32)
+
+
+class _TileBlender:
+    """Accumulates raised-cosine-weighted tile frames on the CONUS canvas (runs on a CPU worker while the GPU rolls on)."""
+
+    def __init__(self, n_frames: int):
+        shape = (n_frames, FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH)
+        self.num = {"cloud": np.zeros(shape, np.float32), "radar": np.zeros(shape, np.float32)}
+        self.den = {k: np.zeros(shape[1:], np.float32) for k in ("cloud", "radar")}
+        self.anchor: dict[str, Any] | None = None
+        self.footprints: list[dict[str, float]] = []
+
+    def add(self, *, is_anchor: bool, lat: np.ndarray, lon: np.ndarray, cloud: list[np.ndarray], radar: list[np.ndarray],
+            valid_cloud: np.ndarray, valid_radar: np.ndarray) -> None:
+        rg = _CanvasRegridder(lat, lon)
+        w = {"cloud": _tile_weight_map(rg, valid_cloud), "radar": _tile_weight_map(rg, valid_radar)}
+        self.footprints.append(dict(rg.bounds))
+        sl = (slice(rg.y0, rg.y1), slice(rg.x0, rg.x1))
+        if is_anchor:  # kept un-normalised: NYC/Northeast stays bit-for-bit the anchor tile where its weight is 1
+            self.anchor = {"rg": rg, "w": w, "frames": {"cloud": cloud, "radar": radar}, "sl": sl}
+            return
+        for kind, frames in (("cloud", cloud), ("radar", radar)):
+            self.den[kind][sl] += w[kind]
+            for i, f in enumerate(frames):
+                self.num[kind][i][sl] += w[kind] * rg.window(f)
+
+    def finalize(self) -> tuple[np.ndarray, np.ndarray]:
+        """out = a·anchor + (1−a)·Σ w_t f_t / max(Σ w_t, 1)  — seamless partition-of-unity blend; fades (never rims) at data edges."""
+        out = {}
+        for kind in ("cloud", "radar"):
+            num, den = self.num[kind], np.maximum(self.den[kind], 1.0)
+            n = num.shape[0]
+            a = np.zeros(den.shape, np.float32)
+            if self.anchor is not None:
+                a[self.anchor["sl"]] = self.anchor["w"][kind]
+            for i in range(n):
+                num[i] /= den
+                num[i] *= 1.0 - a
+                if self.anchor is not None:
+                    num[i][self.anchor["sl"]] += self.anchor["w"][kind] * self.anchor["rg"].window(self.anchor["frames"][kind][i])
+            out[kind] = num
+        return out["cloud"], out["radar"]
+
+
+def _run_tile(
+    *, name: str, window: tuple[int, int, int, int], is_anchor: bool, goes_base: Any, mrms_base: Any, raw: dict[str, Any],
+    n_fc_steps: int, on_step: Any,
+) -> dict[str, Any]:
+    """One StormScope GOES+MRMS autoregressive rollout on one native-pixel window (compiled graphs reused)."""
+    import torch
+
+    from earth2studio.data import GOES  # noqa: F401  (grid import side-effects only)
+
+    t_set0 = time.perf_counter()
+    device = raw["device"]
+    g = _tile_domain(goes_base, *window)
+    m = _tile_domain(mrms_base, *window)
+    g.build_input_interpolator(raw["goes_lat"], raw["goes_lon"])
+    # MRMS is a 24.5 M-point regular grid: crop it to this tile's bbox (+0.3° ≫ the 6 km NN radius) so the
+    # nearest-neighbour KD-tree costs ~0.3 s instead of ~5 s per tile. Result is identical to the full-grid NN.
+    rlat, rlon = np.asarray(raw["radar_coords"]["lat"]), np.asarray(raw["radar_coords"]["lon"])
+    t_lat = g.latitudes.detach().cpu().numpy()
+    t_lon = g.longitudes.detach().cpu().numpy()
+    if rlat.ndim == 1 and rlon.ndim == 1:
+        t_lon_c = ((t_lon + 180.0) % 360.0) - 180.0 if rlon.min() < 0 else t_lon % 360.0
+        yi = np.nonzero((rlat >= t_lat.min() - 0.3) & (rlat <= t_lat.max() + 0.3))[0]
+        xi = np.nonzero((rlon >= t_lon_c.min() - 0.3) & (rlon <= t_lon_c.max() + 0.3))[0]
+        sy, sx = slice(int(yi.min()), int(yi.max()) + 1), slice(int(xi.min()), int(xi.max()) + 1)
+        rlat, rlon, x_rad_src = rlat[sy], rlon[sx], raw["x_radar"][..., sy, sx]
+    else:
+        x_rad_src = raw["x_radar"]
+    m.build_input_interpolator(rlat, rlon)
+    m.build_conditioning_interpolator(raw["goes_lat"], raw["goes_lon"])
+    x, x_coords = raw["x"], raw["x_coords"].copy()
+    x_radar = m.input_interp(x_rad_src)
+    if is_anchor:  # completeness gate (consecutive t−10m / t0 scans, no missing scanlines) — fail hard, no fallback
+        qc = _observation_window_complete(x_radar, name="StormScopeMRMS")
+        if not qc.get("ok"):
+            raise RuntimeError(f"MRMS observation window incomplete: {qc}")
+        raw["mrms_qc"] = qc
+    n_glm = len(getattr(m, "glm_variables", ["glm_density"]))
+    pad = torch.zeros((*x_radar.shape[:2], n_glm, *x_radar.shape[-2:]), device=device, dtype=torch.float32)
+    x_mrms = torch.cat([x_radar, pad], dim=2).to(dtype=torch.float32)
+    x_coords_mrms = raw["radar_coords"].copy()
+    x_coords_mrms["variable"] = np.array(m.variables)
+    x_coords_mrms.pop("lat", None)
+    x_coords_mrms.pop("lon", None)
+    x_coords_mrms["y"], x_coords_mrms["x"] = m.y, m.x
+    if x_mrms.dim() == 5:
+        x_mrms = x_mrms.unsqueeze(0)
+        x_coords_mrms["batch"] = np.arange(1)
+        x_coords_mrms.move_to_end("batch", last=False)
+
+    cloud_frames: list[np.ndarray] = []
+    radar_frames: list[np.ndarray] = []
+    goes_t: list[float] = []
+    mrms_t: list[float] = []
+    with torch.inference_mode():
+        vars_g = list(g.variables)
+        abi_idx = vars_g.index("abi13c") if "abi13c" in vars_g else 0
+        refc_idx = list(m.variables).index("refc")
+        x_g0, _ = g.prep_input(x, x_coords)
+        cloud_frames.append(_tb_to_cloud_norm(x_g0[0, 0, -1, abi_idx].detach().float().cpu().numpy()).astype(np.float32))
+        r0 = x_mrms[0, 0, -1, refc_idx].detach().float().cpu().numpy()
+        r0 = np.where(np.isfinite(r0), np.clip(r0, 0, 75), 0).astype(np.float32)
+        r0[r0 < RADAR_DBZ_MIN] = 0
+        radar_frames.append(r0)
+        valid_cloud = g.valid_mask.detach().cpu().numpy().astype(bool)
+        valid_radar = m.valid_mask.detach().cpu().numpy().astype(bool)
+        lat_t, lon_t = g.latitudes.detach().cpu().numpy(), g.longitudes.detach().cpu().numpy()
+        set_s = time.perf_counter() - t_set0
+        t_roll0 = time.perf_counter()
+        y, y_coords, y_m, y_coords_m = x, x_coords, x_mrms, x_coords_mrms
+        for step in range(n_fc_steps):
+            t0 = time.perf_counter()
+            y_pred, y_pred_coords = g(y, y_coords)
+            torch.cuda.synchronize()
+            t1 = time.perf_counter()
+            y_m_pred, y_m_pred_coords = m.call_with_conditioning(y_m, y_coords_m, conditioning=y, conditioning_coords=y_coords)
+            torch.cuda.synchronize()
+            goes_t.append(t1 - t0)
+            mrms_t.append(time.perf_counter() - t1)
+            cloud_frames.append(_tb_to_cloud_norm(y_pred[0, 0, 0, abi_idx].detach().float().cpu().numpy()).astype(np.float32))
+            r = y_m_pred[0, 0, 0, refc_idx].detach().float().cpu().numpy()
+            r = np.where(np.isfinite(r), np.clip(r, 0, 75), 0).astype(np.float32)
+            r[r < RADAR_DBZ_MIN] = 0
+            radar_frames.append(r)
+            y, y_coords = g.next_input(y_pred, y_pred_coords, y, y_coords)
+            y_m, y_coords_m = m.next_input(y_m_pred, y_m_pred_coords, y_m, y_coords_m)
+            on_step()
+        rollout_s = time.perf_counter() - t_roll0
+    out = {
+        "name": name, "window": list(window), "anchor": is_anchor, "set_s": round(set_s, 2), "rollout_s": round(rollout_s, 2),
+        "per_step_s": round(float(np.mean(goes_t) + np.mean(mrms_t)), 3) if goes_t else None,
+        "per_step_first_s": round(goes_t[0] + mrms_t[0], 2) if goes_t else None,
+        "goes_cls": f"{type(g).__module__}.{type(g).__name__}", "mrms_cls": f"{type(m).__module__}.{type(m).__name__}",
+        "lat": lat_t, "lon": lon_t, "cloud": cloud_frames, "radar": radar_frames,
+        "valid_cloud": valid_cloud, "valid_radar": valid_radar,
+    }
+    del g, m, x_g0, y, y_m, x_mrms, x_radar
+    return out
+
+
+def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
+    """Real earth2studio StormScope GOES+MRMS rollout over the whole CONUS using overlapping 3 km native tiles.
+
+    One compiled flash model pair is built once and reused for every tile (identical window shape ⇒ no recompiles);
+    tiles run sequentially so peak VRAM stays ~7 GB, then raised-cosine blending stitches them seamlessly.
+    Raises :class:`StormScopeInferenceError` on any anchor failure — callers must NOT substitute synthetic fields.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
     _enable_flex_natten()
     info = stormscope_available()
     if not info.get("ready_for_dit"):
@@ -1638,10 +1794,11 @@ def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
     t_wall0 = time.perf_counter()
     preset = inference_preset()
     n_fc_steps = int(max(1, min(N_STEPS - 1, int(preset["steps"]))))
-    # Every GPU-resident object is pre-bound so the ``finally`` below can always drop it (VRAM must return
-    # to the allocator for Cosmos-Reason2-2B / cuOpt even when inference raises half-way).
-    goes_model = mrms_model = x = x_mrms = x_radar = x_g0 = y = y_mrms = y_pred = y_mrms_pred = None
+    # Pre-bind every GPU-resident object so the ``finally`` can always drop it (VRAM must return to the
+    # allocator for Cosmos-Reason2-2B / cuOpt even when inference raises half-way).
+    goes_base = mrms_base = x = x_radar = raw = None
     prev_autocast = None
+    pool: ThreadPoolExecutor | None = None
     try:
         import torch
         from earth2studio.data import GOES, MRMS, fetch_data
@@ -1650,11 +1807,10 @@ def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
         device = torch.device("cuda:0")
         torch.cuda.reset_peak_memory_stats()
         prev_autocast = torch.get_autocast_dtype("cuda")
-        # earth2studio runs its DiT under torch.autocast(enabled=amp) whose CUDA default is float16 —
-        # force bfloat16 explicitly (restored in ``finally`` so other models in-process are unaffected).
+        # earth2studio autocasts its DiT with torch.autocast(enabled=amp) whose CUDA default is float16 —
+        # force bfloat16 (restored in ``finally`` so other models in-process are unaffected).
         torch.set_autocast_dtype("cuda", torch.bfloat16)
         autocast_dtype = str(torch.get_autocast_dtype("cuda")).replace("torch.", "")
-        # Ensure FlexAttention gate + PhysicsNeMo are present before load_model
         _enable_flex_natten()
         try:
             import physicsnemo  # noqa: F401
@@ -1662,245 +1818,114 @@ def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
             raise RuntimeError(f"nvidia-physicsnemo required for StormScope DiT: {exc}") from exc
         package = StormScopeBase.load_default_package()
         t_load0 = time.perf_counter()
-        # Prefer flash (lower VRAM); fall back to baseline 3km_10min DiT
-        goes_model = None
-        model_name = "3km_10min_flash"
-        last_load_err: Exception | None = None
-        for candidate in preset["candidates"]:
-            try:
-                _enable_flex_natten()
-                goes_model = StormScopeGOES.load_model(
-                    package=package, model_name=candidate, amp=True, compile=bool(preset["compile"])
-                ).to(device)
-                model_name = candidate
-                break
-            except Exception as exc:
-                last_load_err = exc
-                logger.warning("StormScopeGOES load_model(%s) failed: %s", candidate, exc)
-                try:
-                    torch.cuda.empty_cache()
-                except Exception:
-                    pass
-        if goes_model is None:
-            raise RuntimeError(f"StormScopeGOES load failed: {last_load_err}")
-        goes_model.eval()
-        # Northeast & Mid-Atlantic crop (flash set_domain): 36–46°N, −82–−68°W
-        region = (36.0, 46.0, -82.0, -68.0)
-        if "flash" in model_name:
-            goes_model = goes_model.set_domain(*region, padding=5)
-        torch.cuda.empty_cache()
-
-        mrms_model = StormScopeMRMS.load_model(
-            package=package,
-            model_name=model_name,
-            conditioning_data_source=GOES(satellite="goes19", scan_mode="C"),
-            amp=True,
-            compile=bool(preset["compile"]),
-        ).to(device)
-        mrms_model.eval()
-        if "flash" in model_name:
-            mrms_model = mrms_model.set_domain(*region, padding=5)
-        torch.cuda.empty_cache()
-        edm_steps_used = None
-        if "flash" not in model_name and preset.get("edm_steps"):
-            # Real EDM step reduction (flash ignores this: it is a fixed-NFE distilled sampler).
-            edm_steps_used = int(preset["edm_steps"])
-            for _m in (goes_model, mrms_model):
-                _m.sampler_args = {"num_steps": edm_steps_used, "S_churn": 0}
+        model_name = "3km_10min_flash"  # multi-tile needs the flash variant's native-grid windowing
+        goes_base = StormScopeGOES.load_model(
+            package=package, model_name=model_name, amp=True, compile=bool(preset["compile"])
+        ).to(device).eval()
+        mrms_base = StormScopeMRMS.load_model(
+            package=package, model_name=model_name, conditioning_data_source=GOES(satellite="goes19", scan_mode="C"),
+            amp=True, compile=bool(preset["compile"]),
+        ).to(device).eval()
+        if tuple(goes_base.latitudes.shape) != NATIVE_GRID_SHAPE:
+            raise StormScopeInferenceError(f"unexpected StormScope native grid {tuple(goes_base.latitudes.shape)}")
+        anchor_only = os.environ.get("STORMSCOPE_TILES", "conus").strip().lower() == "anchor"
+        windows: list[tuple[str, tuple[int, int, int, int], bool]] = [("Northeast (anchor)", ANCHOR_WINDOW, True)]
+        max_tiles = int(os.environ.get("STORMSCOPE_MAX_TILES", "0") or 0)
+        th, tw = TILE_SHAPE
+        lat_full = goes_base.latitudes.detach().cpu().numpy()
+        lon_full = ((goes_base.longitudes.detach().cpu().numpy() + 180.0) % 360.0) - 180.0
+        if not anchor_only:
+            for (ty, tx) in (CONUS_TILE_ORIGINS[: max_tiles - 1] if max_tiles > 1 else CONUS_TILE_ORIGINS):
+                cy, cx = ty + th // 2, tx + tw // 2
+                windows.append((f"{_tile_name(float(lat_full[cy, cx]), float(lon_full[cy, cx]))} #{len(windows)}", (ty, ty + th, tx, tx + tw), False))
         load_s = time.perf_counter() - t_load0
         t_fetch0 = time.perf_counter()
 
-        # Newest complete 6-frame 10-minute observation window ending at latest :00/:10/...
         now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-        minute = (now.minute // 10) * 10
-        valid = now.replace(minute=minute) - timedelta(minutes=10)  # complete scan lag
-        # Explicit t−10m and t0 conditioning timestamps (Earthmover complete-window gate)
-        t0_obs = valid
-        t_m10 = valid - timedelta(minutes=10)
+        valid = now.replace(minute=(now.minute // 10) * 10) - timedelta(minutes=10)  # complete-scan lag
         obs_window = {
-            "t_minus_10m_utc": t_m10.isoformat(),
-            "t0_utc": t0_obs.isoformat(),
+            "t_minus_10m_utc": (valid - timedelta(minutes=10)).isoformat(),
+            "t0_utc": valid.isoformat(),
             "valid_time_utc": valid.isoformat(),
             "window_minutes": list(OBS_WINDOW_MINUTES),
         }
         start_date = [np.datetime64(valid.replace(tzinfo=None))]
 
-        goes_ds = GOES(satellite="goes19", scan_mode="C", verbose=False)
+        # ── Real coast-to-coast observations, fetched ONCE and shared by every tile ──
         goes_lat, goes_lon = GOES.grid(satellite="goes19", scan_mode="C")
-        goes_model.build_input_interpolator(goes_lat, goes_lon)
-        in_coords = goes_model.input_coords()
-        variables = np.array(in_coords["variable"])
-
+        in_coords = goes_base.input_coords()
         x, x_coords = fetch_data(
-            goes_ds,
-            time=start_date,
-            variable=variables,
-            lead_time=in_coords["lead_time"],
-            device=device,
+            GOES(satellite="goes19", scan_mode="C", verbose=False), time=start_date,
+            variable=np.array(in_coords["variable"]), lead_time=in_coords["lead_time"], device=device,
         )
         goes_qc = _observation_window_complete(x, name="StormScopeGOES")
         if not goes_qc.get("ok"):
-            raise RuntimeError(
-                f"GOES observation window incomplete ({obs_window['t_minus_10m_utc']}→"
-                f"{obs_window['t0_utc']}): {goes_qc}"
-            )
-        mrms = MRMS(verbose=False)
-        mrms_in = mrms_model.input_coords()
-        radar_vars = np.array([v for v in mrms_model.variables if v not in set(getattr(mrms_model, "glm_variables", []))])
-        x_radar, x_coords_radar = fetch_data(
-            mrms,
-            time=start_date,
-            variable=radar_vars,
-            lead_time=mrms_in["lead_time"],
-            device=device,
+            raise RuntimeError(f"GOES observation window incomplete ({obs_window['t_minus_10m_utc']}→{obs_window['t0_utc']}): {goes_qc}")
+        mrms_in = mrms_base.input_coords()
+        radar_vars = np.array([v for v in mrms_base.variables if v not in set(getattr(mrms_base, "glm_variables", []))])
+        x_radar, radar_coords = fetch_data(
+            MRMS(verbose=False), time=start_date, variable=radar_vars, lead_time=mrms_in["lead_time"], device=device,
         )
-        bg_mrms = bg_mrms_lat = bg_mrms_lon = None
-        try:  # raw (pre-interpolation) MRMS REFC at t0 for the CONUS background
-            _raw = x_radar.detach().float().cpu().numpy()
-            _vi = list(radar_vars).index("refc")
-            bg_mrms = _raw[0, -1, _vi] if _raw.ndim == 5 else _raw.reshape(-1, *_raw.shape[-2:])[-1]
-            bg_mrms_lat, bg_mrms_lon = np.asarray(x_coords_radar["lat"]), np.asarray(x_coords_radar["lon"])
-        except Exception as exc:
-            logger.warning("MRMS background capture failed (radar background will be empty): %s", exc)
-        mrms_model.build_input_interpolator(x_coords_radar["lat"], x_coords_radar["lon"])
-        mrms_model.build_conditioning_interpolator(goes_lat, goes_lon)
-        x_radar = mrms_model.input_interp(x_radar)
-        mrms_qc = _observation_window_complete(x_radar, name="StormScopeMRMS")
-        if not mrms_qc.get("ok"):
-            raise RuntimeError(
-                f"MRMS observation window incomplete ({obs_window['t_minus_10m_utc']}→"
-                f"{obs_window['t0_utc']}): {mrms_qc}"
-            )
-        obs_window["goes_qc"] = goes_qc
-        obs_window["mrms_qc"] = mrms_qc
-        _set_pipeline(
-            state="running_dit",
-            progress_pct=38,
-            observation_window=obs_window,
-            t_minus_10m_utc=obs_window.get("t_minus_10m_utc"),
-            t0_utc=obs_window.get("t0_utc"),
-        )
-        logger.info(
-            "StormScope complete obs window %s → %s (GOES cov=%.3f MRMS cov=%.3f)",
-            obs_window["t_minus_10m_utc"],
-            obs_window["t0_utc"],
-            float(goes_qc.get("t0_coverage") or 0),
-            float(mrms_qc.get("t0_coverage") or 0),
-        )
-        # Optional GLM — skip if fetch fails
-        try:
-            glm_coords = mrms_in.copy()
-            glm_coords["time"] = np.array(start_date)
-            x_glm, _ = mrms_model.fetch_glm(glm_coords, device=device)
-            x_mrms = torch.cat([x_radar, x_glm], dim=2).to(dtype=torch.float32)
-        except Exception:
-            # Pad zeros for GLM channel(s)
-            n_glm = len(getattr(mrms_model, "glm_variables", ["glm_density"]))
-            pad = torch.zeros(
-                (*x_radar.shape[:2], n_glm, *x_radar.shape[-2:]),
-                device=device,
-                dtype=torch.float32,
-            )
-            x_mrms = torch.cat([x_radar, pad], dim=2)
-
-        x_coords_mrms = x_coords_radar.copy()
-        x_coords_mrms["variable"] = np.array(mrms_model.variables)
-        x_coords_mrms.pop("lat", None)
-        x_coords_mrms.pop("lon", None)
-        x_coords_mrms["y"] = mrms_model.y
-        x_coords_mrms["x"] = mrms_model.x
-
         if x.dim() == 5:
             x = x.unsqueeze(0)
             x_coords["batch"] = np.arange(1)
             x_coords.move_to_end("batch", last=False)
-        if x_mrms.dim() == 5:
-            x_mrms = x_mrms.unsqueeze(0)
-            x_coords_mrms["batch"] = np.arange(1)
-            x_coords_mrms.move_to_end("batch", last=False)
-
         x = x.to(dtype=torch.float32)
-        x_mrms = x_mrms.to(dtype=torch.float32)
-
+        obs_window["goes_qc"] = goes_qc
+        raw = {"device": device, "x": x, "x_coords": x_coords, "x_radar": x_radar, "radar_coords": radar_coords,
+               "goes_lat": goes_lat, "goes_lon": goes_lon}
         fetch_s = time.perf_counter() - t_fetch0
-        cloud_frames: list[np.ndarray] = []
-        radar_frames: list[np.ndarray] = []
-        lat_out = goes_model.latitudes.detach().cpu().numpy()
-        lon_out = goes_model.longitudes.detach().cpu().numpy()
+        n_tiles = len(windows)
+        _set_pipeline(state="running_dit", progress_pct=38, observation_window=obs_window,
+                      t_minus_10m_utc=obs_window.get("t_minus_10m_utc"), t0_utc=obs_window.get("t0_utc"),
+                      tiles_total=n_tiles, tiles_done=0)
 
-        # T+0 from latest observation window frame
-        with torch.inference_mode():
-            abi_idx = list(goes_model.variables).index("abi13c") if "abi13c" in list(goes_model.variables) else 0
-            refc_idx = list(mrms_model.variables).index("refc")
-            # Observation at end of window
-            # t=0 must live on the SAME model grid as every forecast step (raw GOES is the native 2 km grid).
-            bg_goes_tb = x[0, 0, -1, list(goes_model.variables).index("abi13c") if "abi13c" in list(goes_model.variables) else 0].detach().float().cpu().numpy()
-            x_g0, _ = goes_model.prep_input(x, x_coords)
-            goes0 = x_g0[0, 0, -1, abi_idx].detach().float().cpu().numpy()
-            cloud0 = _tb_to_cloud_norm(goes0)
-            # Real-observation swath masks from the model's own interpolator → feather instead of hard diagonal edges
-            w_cloud = _valid_data_weight(goes_model.valid_mask.detach().cpu().numpy().astype(bool))
-            radar0 = x_mrms[0, 0, -1, refc_idx].detach().float().cpu().numpy()
-            w_radar = _valid_data_weight(mrms_model.valid_mask.detach().cpu().numpy().astype(bool))
-            logger.info(
-                "StormScope grids: goes_t0=%s goes_valid=%.3f mrms_t0=%s mrms_valid=%.3f",
-                goes0.shape, float((w_cloud > 0.5).mean()), radar0.shape, float((w_radar > 0.5).mean()),
-            )
-            radar0 = np.where(np.isfinite(radar0), np.clip(radar0, 0, 75), 0).astype(np.float32)
-            radar0[radar0 < RADAR_DBZ_MIN] = 0
-            # Keep DiT output at native ~3 km CONUS canvas (never collapse to 96²)
-            cloud_frames.append((cloud0 * w_cloud).astype(np.float32))
-            radar_frames.append((np.where(np.isfinite(radar0), np.clip(radar0, 0, 75), 0) * w_radar).astype(np.float32))
-            t_roll0 = time.perf_counter()
-            step_times: list[float] = []
-            goes_times: list[float] = []
-            mrms_times: list[float] = []
+        blender = _TileBlender(n_fc_steps + 1)
+        pool = ThreadPoolExecutor(max_workers=1)  # CPU regrid/weights of tile k overlap GPU rollout of tile k+1
+        jobs = []
+        tiles_meta: list[dict[str, Any]] = []
+        tiles_failed: list[dict[str, str]] = []
+        done_steps = {"n": 0}
+        total_steps = n_tiles * n_fc_steps
+        goes_cls = mrms_cls = ""
 
-            y, y_coords = x, x_coords
-            y_mrms, y_coords_mrms = x_mrms, x_coords_mrms
-            # 36 autoregressive 10-minute steps
-            for step in range(n_fc_steps):
-                t_step0 = time.perf_counter()
-                y_pred, y_pred_coords = goes_model(y, y_coords)
-                torch.cuda.synchronize()
-                t_goes_done = time.perf_counter()
-                y_mrms_pred, y_coords_mrms_pred = mrms_model.call_with_conditioning(
-                    y_mrms, y_coords_mrms, conditioning=y, conditioning_coords=y_coords
-                )
-                torch.cuda.synchronize()
-                goes_times.append(t_goes_done - t_step0)
-                mrms_times.append(time.perf_counter() - t_goes_done)
-                g = y_pred[0, 0, 0, abi_idx].detach().float().cpu().numpy()
-                c = _tb_to_cloud_norm(g)
-                r = y_mrms_pred[0, 0, 0, refc_idx].detach().float().cpu().numpy()
-                r = np.where(np.isfinite(r), np.clip(r, 0, 75), 0).astype(np.float32)
-                r[r < RADAR_DBZ_MIN] = 0
-                cloud_frames.append((c * w_cloud).astype(np.float32))
-                radar_frames.append((r * w_radar).astype(np.float32))
-                y, y_coords = goes_model.next_input(y_pred, y_pred_coords, y, y_coords)
-                y_mrms, y_coords_mrms = mrms_model.next_input(
-                    y_mrms_pred, y_coords_mrms_pred, y_mrms, y_coords_mrms
-                )
-                step_times.append(time.perf_counter() - t_step0)
-                logger.info(
-                    "StormScope step %d/%d (+%dm) %.2fs (goes %.2fs, mrms %.2fs)",
-                    step + 1, n_fc_steps, (step + 1) * STEP_MINUTES, step_times[-1], goes_times[-1], mrms_times[-1],
-                )
-                _set_pipeline(
-                    state="running_dit",
-                    progress_pct=40 + int(30 * (step + 1) / n_fc_steps),
-                    steps_ready=step + 1,
-                )
-                if step % 6 == 5:
-                    torch.cuda.empty_cache()
-            rollout_s = time.perf_counter() - t_roll0
+        def _on_step() -> None:
+            done_steps["n"] += 1
+            _set_pipeline(state="running_dit", progress_pct=40 + int(30 * done_steps["n"] / total_steps),
+                          steps_ready=min(done_steps["n"] // max(n_tiles, 1), n_fc_steps))
 
-        goes_cls = f"{type(goes_model).__module__}.{type(goes_model).__name__}"
-        mrms_cls = f"{type(mrms_model).__module__}.{type(mrms_model).__name__}"
-        # ── Release every GPU tensor NOW (before the CPU-side regrid/composite) so Cosmos/cuOpt get the VRAM back
+        t_roll0 = time.perf_counter()
+        for ti, (tname, win, is_anchor) in enumerate(windows):
+            try:
+                res = _run_tile(name=tname, window=win, is_anchor=is_anchor, goes_base=goes_base, mrms_base=mrms_base,
+                                raw=raw, n_fc_steps=n_fc_steps, on_step=_on_step)
+            except Exception as exc:
+                if is_anchor:
+                    raise
+                logger.warning("StormScope tile %s %s failed (%s) — left to fade, not synthesised", tname, win, exc)
+                tiles_failed.append({"name": tname, "window": str(win), "error": f"{type(exc).__name__}: {exc}"[:200]})
+                continue
+            goes_cls, mrms_cls = res["goes_cls"], res["mrms_cls"]
+            jobs.append(pool.submit(blender.add, is_anchor=is_anchor, lat=res["lat"], lon=res["lon"], cloud=res["cloud"],
+                                    radar=res["radar"], valid_cloud=res["valid_cloud"], valid_radar=res["valid_radar"]))
+            lat_t, lon_t = res["lat"], ((res["lon"] + 180.0) % 360.0) - 180.0
+            tiles_meta.append({
+                "name": tname, "anchor": is_anchor, "window": res["window"],
+                "bounds": {"south": round(float(lat_t.min()), 2), "north": round(float(lat_t.max()), 2),
+                           "west": round(float(lon_t.min()), 2), "east": round(float(lon_t.max()), 2)},
+                "setup_s": res["set_s"], "rollout_s": res["rollout_s"], "per_step_s": res["per_step_s"],
+                "first_step_s": res["per_step_first_s"],
+            })
+            logger.info("StormScope tile %d/%d %-22s rollout %.1fs (%.2fs/step, first %.1fs, setup %.1fs)",
+                        ti + 1, n_tiles, tname, res["rollout_s"], res["per_step_s"] or 0, res["per_step_first_s"] or 0, res["set_s"])
+            _set_pipeline(state="running_dit", tiles_done=len(tiles_meta), tiles_total=n_tiles)
+            del res
+            torch.cuda.empty_cache()
+        rollout_s = time.perf_counter() - t_roll0
+
+        # ── Release every GPU tensor NOW (before the CPU-side blend) so Cosmos/cuOpt get the VRAM back ──
         vram_peak_gb = torch.cuda.max_memory_allocated() / 1e9
-        goes_model = mrms_model = x = x_mrms = x_radar = x_g0 = y = y_mrms = y_pred = y_mrms_pred = None
-        y_coords = y_coords_mrms = y_pred_coords = y_coords_mrms_pred = x_coords = x_coords_mrms = None
+        goes_base = mrms_base = x = x_radar = raw = None
         _drop_compiled_graphs()
         gc.collect()
         torch.cuda.empty_cache()
@@ -1908,40 +1933,29 @@ def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
         vram_after_release_gb = (total_b - free_b) / 1e9
         logger.info("StormScope GPU released: peak %.1f GB → %.2f GB in use after release", vram_peak_gb, vram_after_release_gb)
 
-        # Regrid every frame from the model's curvilinear grid onto the regular CONUS lat/lon canvas.
-        lat_out = np.asarray(lat_out)
-        if lat_out.shape != np.asarray(cloud_frames[0]).shape:
-            raise StormScopeInferenceError(f"model lat/lon grid {lat_out.shape} != output {cloud_frames[0].shape}")
-        regrid = _CanvasRegridder(lat_out, lon_out)
         t_comp0 = time.perf_counter()
-        w_patch = _cosine_patch_weight(regrid)  # 1 deep in the 3 km patch → 0 at its edge (cosine, PATCH_TAPER_DEG)
-        try:
-            bg = _build_conus_background(bg_goes_tb, goes_lat, goes_lon, bg_mrms, bg_mrms_lat, bg_mrms_lon)
-            bg_ok = True
-        except Exception as exc:  # background is cosmetic context; never mask a failure silently
-            logger.warning("CONUS observation background unavailable (%s) — patch only, edge tapered to transparent", exc)
-            bg = {"cloud": np.zeros((FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH), np.float32), "radar": np.zeros((FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH), np.float32)}
-            bg_ok = False
-        cloud = np.empty((len(cloud_frames), FRAME_PNG_HEIGHT, FRAME_PNG_WIDTH), dtype=np.float32)
-        radar = np.empty_like(cloud)
-        one_minus_w = 1.0 - w_patch
-        for _i, (_cf, _rf) in enumerate(zip(cloud_frames, radar_frames)):
-            cloud[_i] = w_patch * regrid(_cf) + one_minus_w * bg["cloud"]
-            radar[_i] = w_patch * regrid(_rf) + one_minus_w * bg["radar"]
+        for j in jobs:
+            j.result()
+        _den = {k: v.copy() for k, v in blender.den.items()} if os.environ.get("STORMSCOPE_DUMP_NPZ") else None
+        cloud, radar = blender.finalize()
         cloud = np.where(cloud < 0.08, 0.0, cloud).astype(np.float32)
         radar = np.where(radar < RADAR_DBZ_MIN, 0.0, radar).astype(np.float32)
         composite_s = time.perf_counter() - t_comp0
         precip = _precip_from_dbz(radar)
-        ne_south, ne_north = regrid.bounds["south"], regrid.bounds["north"]
-        ne_west, ne_east = regrid.bounds["west"], regrid.bounds["east"]
         lons = np.linspace(CONUS_WEST, CONUS_EAST, FRAME_PNG_WIDTH, dtype=np.float32)
         lats = np.linspace(CONUS_SOUTH, CONUS_NORTH, FRAME_PNG_HEIGHT, dtype=np.float32)
-        logger.info(
-            "StormScope regridded to CONUS canvas: domain lat %.2f..%.2f lon %.2f..%.2f, cloud cov %.1f%% radar max %.1f dBZ",
-            ne_south, ne_north, ne_west, ne_east, 100.0 * float((cloud[0] > 0.08).mean()), float(radar.max()),
-        )
+        _dump = os.environ.get("STORMSCOPE_DUMP_NPZ")
+        if _dump:  # verification hook: raw blended fields at selected leads
+            _sel = [i for i in (0, n_fc_steps // 2, n_fc_steps) if i <= n_fc_steps]
+            np.savez_compressed(_dump, cloud=cloud[_sel], radar=radar[_sel], steps=np.array(_sel),
+                                den_cloud=_den["cloud"], den_radar=_den["radar"])
+        a_bounds = next(t["bounds"] for t in tiles_meta if t["anchor"])
+        n_ok = len(tiles_meta)
+        coverage = "Full CONUS 3km Multi-Tile" if n_ok > 1 else "Northeast 3km single tile (anchor only)"
+        logger.info("StormScope %d tiles blended: cloud cov %.1f%% radar max %.1f dBZ", n_ok, 100.0 * float((cloud[0] > 0.08).mean()), float(radar.max()))
+        total_s = round(time.perf_counter() - t_wall0, 2)
         return {
-            "engine": f"Earth-2 StormScope DiT ({model_name}) cuda:0 {autocast_dtype} · {preset['name']} · {n_fc_steps + 1} frames",
+            "engine": f"Earth-2 StormScope DiT ({model_name}) cuda:0 {autocast_dtype} · {coverage} · {n_ok} tiles · {n_fc_steps + 1} frames",
             "inference": {
                 "real_model": True,
                 "synthetic_fallback": False,
@@ -1954,36 +1968,33 @@ def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
                 "precision": f"{autocast_dtype} autocast (amp=True)",
                 "autocast_dtype": autocast_dtype,
                 "preset": preset["name"],
-                "edm_steps": edm_steps_used,
-                "edm_steps_note": (
-                    f"EDM num_steps={edm_steps_used}" if edm_steps_used
-                    else "n/a — distilled flash sampler uses a fixed 5 (GOES) + 7 (MRMS) network calls per step"
-                    if "flash" in model_name else "library default"
-                ),
+                "edm_steps": None,
+                "edm_steps_note": "n/a — distilled flash sampler uses a fixed 5 (GOES) + 7 (MRMS) network calls per step",
                 "n_steps": n_fc_steps + 1,
                 "max_lead_minutes": n_fc_steps * STEP_MINUTES,
+                "coverage": coverage,
+                "tile_count": n_ok,
+                "tiles_planned": n_tiles,
+                "tiles_failed": tiles_failed,
+                "tiles": tiles_meta,
                 "vram_peak_gb": round(vram_peak_gb, 2),
                 "vram_after_release_gb": round(vram_after_release_gb, 2),
                 "composite": {
-                    "patch_native": "3 km StormScope (model patch)",
-                    "background": (
-                        "GOES-19 ABI C13 + MRMS REFC at t0 (observation held constant — NOT a forecast) outside the patch"
-                        if bg_ok else "none (background unavailable)"
-                    ),
-                    "blend": f"raised-cosine, {PATCH_TAPER_DEG}° border taper",
+                    "patch_native": "3 km StormScope on every tile (no persistence/advected background)",
+                    "anchor": "Northeast/NYC tile (33.2–48.5°N, −84.2…−63.5°W) is authoritative wherever its weight is 1",
+                    "blend": f"raised-cosine, {PATCH_TAPER_DEG}° taper at tile and data-coverage edges; w_tile/Σw_tiles",
                     "composite_s": round(composite_s, 2),
                 },
                 "step_minutes": STEP_MINUTES,
-                "initial_conditions": "GOES-19 ABI C13 + MRMS REFC + GLM, 6-frame 10-min window",
+                "initial_conditions": "GOES-19 ABI C13 + MRMS REFC (coast-to-coast), 2-frame 10-min window; GLM zero-filled",
                 "t0_utc": obs_window.get("t0_utc"),
-                "domain": {"south": float(ne_south), "north": float(ne_north), "west": float(ne_west), "east": float(ne_east)},
-                "per_step_goes_s": round(float(np.mean(goes_times)), 3) if goes_times else None,
-                "per_step_mrms_s": round(float(np.mean(mrms_times)), 3) if mrms_times else None,
+                "domain": {"south": 24.0, "north": 50.0, "west": CONUS_WEST, "east": CONUS_EAST},
+                "anchor_domain": a_bounds,
                 "load_s": round(load_s, 2),
                 "fetch_s": round(fetch_s, 2),
                 "rollout_s": round(rollout_s, 2),
-                "per_step_s": round(float(np.mean(step_times)), 3) if step_times else None,
-                "total_s": round(time.perf_counter() - t_wall0, 2),
+                "per_step_s": round(rollout_s / max(1, n_ok * n_fc_steps), 3),
+                "total_s": total_s,
             },
             "radar_dbz": radar,
             "cloud_cover": cloud,
@@ -1991,24 +2002,20 @@ def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
             "lons": lons,
             "lats": lats,
             "valid_time_utc": valid.isoformat(),
-            "model_latlon_hint": (ne_south, ne_north, ne_west, ne_east),
+            "model_latlon_hint": (a_bounds["south"], a_bounds["north"], a_bounds["west"], a_bounds["east"]),
             "bounds": {"west": CONUS_WEST, "south": CONUS_SOUTH, "east": CONUS_EAST, "north": CONUS_NORTH},
             "observation_window": obs_window,
         }
     except Exception as exc:
         logger.error("StormScope DiT rollout FAILED (no synthetic fallback): %s", exc, exc_info=True)
-        try:
-            import torch
-
-            torch.cuda.empty_cache()
-        except Exception:
-            pass
         if isinstance(exc, StormScopeInferenceError):
             raise
         raise StormScopeInferenceError(f"{type(exc).__name__}: {exc}") from exc
     finally:
-        # Always hand the ~23 GB back (success OR failure) so Cosmos-Reason2-2B / cuOpt can allocate.
-        goes_model = mrms_model = x = x_mrms = x_radar = x_g0 = y = y_mrms = y_pred = y_mrms_pred = None
+        # Always hand the VRAM back (success OR failure) so Cosmos-Reason2-2B / cuOpt can allocate.
+        if pool is not None:
+            pool.shutdown(wait=False)
+        goes_base = mrms_base = x = x_radar = raw = None
         _drop_compiled_graphs()
         gc.collect()
         try:

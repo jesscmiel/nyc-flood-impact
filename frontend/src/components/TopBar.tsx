@@ -1,0 +1,240 @@
+import { Activity, Archive, RefreshCw, Route, ShieldAlert } from "lucide-react";
+import type {
+  DrawerId,
+  EventMode,
+  Quantile,
+  ScenarioId,
+  SewerClog,
+} from "@/lib/types";
+
+const SCENARIOS: ScenarioId[] = ["S01", "S02", "S03", "S04", "S05", "S06", "S07"];
+const QUANTILES: Quantile[] = ["P10", "P50", "P90"];
+const SEWER: SewerClog[] = [0, 30, 60];
+
+export interface TopBarProps {
+  eventMode: EventMode;
+  onEventMode: (m: EventMode) => void;
+  scenario: ScenarioId;
+  onScenario: (s: ScenarioId) => void;
+  quantile: Quantile;
+  onQuantile: (q: Quantile) => void;
+  sewer: SewerClog;
+  onSewer: (v: SewerClog) => void;
+  assimilate: boolean;
+  onAssimilate: (v: boolean) => void;
+  openDrawer: DrawerId | null;
+  onToggleDrawer: (id: DrawerId) => void;
+  healthGpu?: string;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+  statusPill?: string | null;
+  eventId?: string;
+  hour?: number;
+  onReloadLive?: () => void;
+  reloadBusy?: boolean;
+  reloadProgressLabel?: string | null;
+  icechunkLabel?: string | null;
+  /** Active Earth-2 model provenance badge (real StormScope vs synthetic/none). */
+  modelBadge?: { label: string; title: string; tone: "real" | "synthetic" | "none" | "error" } | null;
+}
+
+const DRAWERS: { id: DrawerId; label: string; short: string; icon: typeof Route }[] = [
+  { id: "triage", label: "Triage", short: "Triage", icon: ShieldAlert },
+  { id: "dispatch", label: "cuOpt Dispatch", short: "cuOpt", icon: Route },
+  { id: "cosmos", label: "Cosmos Live Cams", short: "Cosmos", icon: Activity },
+  { id: "validation", label: "Validation", short: "Validate", icon: Archive },
+];
+
+export function TopBar({
+  eventMode,
+  onEventMode,
+  scenario,
+  onScenario,
+  quantile,
+  onQuantile,
+  sewer,
+  onSewer,
+  assimilate,
+  onAssimilate,
+  openDrawer,
+  onToggleDrawer,
+  healthGpu,
+  loading,
+  error,
+  onRetry,
+  statusPill,
+  onReloadLive,
+  reloadBusy,
+  reloadProgressLabel,
+  icechunkLabel,
+  modelBadge,
+}: TopBarProps) {
+  const historical = eventMode === "historical";
+  return (
+    <header className="desk-glass pointer-events-auto absolute left-3 right-3 top-3 z-40 flex flex-nowrap items-center gap-2 overflow-x-auto rounded-lg px-3 py-2">
+      <div className="flex min-w-[200px] flex-col">
+        <span className="font-mono text-[10px] uppercase tracking-widest text-cyan-500/80">
+          NYC Flood Decision Desk
+        </span>
+        <span className="text-sm font-semibold text-slate-100">Mission Control</span>
+      </div>
+
+      <div className="desk-seg" role="group" aria-label="Event mode">
+        <button
+          type="button"
+          className="desk-seg-btn"
+          data-active={eventMode === "historical"}
+          onClick={() => onEventMode("historical")}
+        >
+          Historical
+        </button>
+        <button
+          type="button"
+          className="desk-seg-btn"
+          data-active={eventMode === "live"}
+          onClick={() => onEventMode("live")}
+        >
+          Live
+        </button>
+      </div>
+
+      {historical ? (
+        <div className="desk-seg flex flex-wrap" role="group" aria-label="Scenario">
+          {SCENARIOS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              className="desk-seg-btn font-mono"
+              data-active={scenario === s}
+              onClick={() => onScenario(s)}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {historical ? (
+        <div className="desk-seg" role="group" aria-label="Quantile">
+          {QUANTILES.map((q) => (
+            <button
+              key={q}
+              type="button"
+              className="desk-seg-btn font-mono"
+              data-active={quantile === q}
+              onClick={() => onQuantile(q)}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {historical ? (
+        <div className="desk-seg" role="group" aria-label="Sewer clogging">
+          {SEWER.map((v) => (
+            <button
+              key={v}
+              type="button"
+              className="desk-seg-btn font-mono"
+              data-active={sewer === v}
+              onClick={() => onSewer(v)}
+            >
+              Sewer {v}%
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {historical ? (
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            className="accent-cyan-500"
+            checked={assimilate}
+            onChange={(e) => onAssimilate(e.target.checked)}
+          />
+          Assimilate live
+        </label>
+      ) : (
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/60 bg-gradient-to-r from-cyan-500 to-emerald-500 px-3 py-1.5 font-mono text-[11px] font-semibold text-slate-950 shadow-[0_0_18px_rgba(34,211,238,0.35)] disabled:cursor-wait disabled:opacity-70"
+          data-testid="reload-live-data"
+          onClick={onReloadLive}
+          disabled={reloadBusy}
+          title={reloadProgressLabel || "Fetch GOES/MRMS → StormScope → Warm Retina tiles"}
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${reloadBusy ? "animate-spin" : ""}`} aria-hidden />
+          {reloadBusy ? reloadProgressLabel || "Updating…" : "Update Live Forecast"}
+        </button>
+      )}
+
+      <div className="ml-auto flex flex-nowrap items-center gap-1.5 overflow-hidden">
+        {!historical && modelBadge ? (
+          <span
+            className={`max-w-[230px] shrink truncate rounded border px-1.5 py-1 font-mono text-[10px] ${
+              modelBadge.tone === "real"
+                ? "border-emerald-400/50 bg-emerald-950/60 text-emerald-100"
+                : modelBadge.tone === "none"
+                  ? "border-slate-600/60 bg-slate-950/70 text-slate-300"
+                  : "border-red-500/60 bg-red-950/60 text-red-100"
+            }`}
+            data-testid="model-badge"
+            data-tone={modelBadge.tone}
+            title={modelBadge.title}
+          >
+            {modelBadge.label}
+          </span>
+        ) : null}
+        {!historical && icechunkLabel ? (
+          <span
+            className="max-w-[168px] shrink truncate rounded border border-cyan-500/30 bg-slate-950/70 px-1.5 py-1 font-mono text-[10px] text-cyan-100"
+            data-testid="icechunk-status"
+            title={icechunkLabel}
+          >
+            {icechunkLabel}
+          </span>
+        ) : null}
+        {loading ? (
+          <span className="font-mono text-[10px] text-cyan-400/80">Loading scene…</span>
+        ) : error ? (
+          <button
+            type="button"
+            className="rounded border border-amber-500/50 bg-amber-950/50 px-2 py-1 font-mono text-[10px] text-amber-100"
+            onClick={onRetry}
+            title={error}
+          >
+            Retry Scene · {error.slice(0, 48)}
+            {error.length > 48 ? "…" : ""}
+          </button>
+        ) : statusPill ? (
+          <span
+            className="max-w-[180px] shrink truncate rounded border border-emerald-500/30 bg-emerald-950/40 px-1.5 py-1 font-mono text-[10px] text-emerald-100"
+            title={statusPill}
+          >
+            {statusPill}
+          </span>
+        ) : null}
+        {healthGpu ? (
+          <span className="hidden font-mono text-[10px] text-slate-500 xl:inline">{healthGpu}</span>
+        ) : null}
+        {DRAWERS.map(({ id, label, short, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={`desk-btn shrink-0 !px-2 text-[10px] ${openDrawer === id ? "desk-btn-primary" : ""}`}
+            title={label}
+            aria-label={label}
+            onClick={() => onToggleDrawer(id)}
+          >
+            <Icon className="h-3.5 w-3.5" aria-hidden />
+            <span className="hidden sm:inline">{historical ? label : short}</span>
+            <span className="sm:hidden">{short}</span>
+          </button>
+        ))}
+      </div>
+    </header>
+  );
+}

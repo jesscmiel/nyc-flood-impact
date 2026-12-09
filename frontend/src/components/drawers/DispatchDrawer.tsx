@@ -1,0 +1,166 @@
+import { useState } from "react";
+import { Loader2, X } from "lucide-react";
+import { optimizeRouting } from "@/lib/api";
+import type {
+  DispatchRouteOverlay,
+  EventMode,
+  Quantile,
+  RoutingOptimizeResult,
+  ScenarioId,
+  SewerClog,
+  VehicleType,
+} from "@/lib/types";
+
+const VEHICLES: { id: VehicleType; label: string; limit: string }[] = [
+  { id: "ambulance", label: "Ambulance", limit: "0.25 m" },
+  { id: "swift_water_truck", label: "Swift-water truck", limit: "0.65 m" },
+  { id: "dep_pump_truck", label: "DEP pump truck", limit: "0.45 m" },
+];
+
+const ROUTE_COLORS: [number, number, number, number][] = [
+  [34, 211, 238, 230],
+  [251, 191, 36, 230],
+  [52, 211, 153, 230],
+  [167, 139, 250, 230],
+];
+
+export function routesToOverlays(result: RoutingOptimizeResult): DispatchRouteOverlay[] {
+  return (result.routes || [])
+    .filter((r) => (r.coordinates || []).length >= 2)
+    .map((r, i) => ({
+      vehicle_id: r.vehicle_id,
+      depot_name: r.depot_name,
+      eta_min: r.eta_min,
+      coordinates: r.coordinates,
+      color: ROUTE_COLORS[i % ROUTE_COLORS.length],
+    }));
+}
+
+export interface DispatchDrawerProps {
+  onClose: () => void;
+  eventId: string;
+  mode: EventMode;
+  scenario: ScenarioId;
+  quantile: Quantile;
+  sewer: SewerClog;
+  hour: number;
+  onRoutes?: (routes: DispatchRouteOverlay[]) => void;
+}
+
+export function DispatchDrawer({
+  onClose,
+  eventId,
+  mode,
+  scenario,
+  quantile,
+  sewer,
+  hour,
+  onRoutes,
+}: DispatchDrawerProps) {
+  const [vehicle, setVehicle] = useState<VehicleType>("ambulance");
+  const [useIntervention, setUseIntervention] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<RoutingOptimizeResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function runDispatch() {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await optimizeRouting({
+        event_id: eventId,
+        mode,
+        scenario,
+        quantile,
+        sewer_clogging: sewer,
+        hour,
+        vehicle_type: vehicle,
+        apply_active_intervention: useIntervention,
+      });
+      setResult(res);
+      onRoutes?.(routesToOverlays(res));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setResult(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const limit = VEHICLES.find((v) => v.id === vehicle)?.limit;
+
+  return (
+    <aside className="desk-drawer right-3 top-24">
+      <div className="flex items-center justify-between border-b border-desk-border px-3 py-2">
+        <h2 className="text-sm font-semibold text-cyan-100">Flood-Aware Dispatch</h2>
+        <button type="button" className="desk-btn !px-1.5" onClick={onClose} aria-label="Close">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <div className="space-y-3 overflow-y-auto p-3 text-xs">
+        <p className="text-slate-400">
+          T+{hour}h · cuOpt routes on the SFINCS depth field. Safe depth {limit}.
+        </p>
+        <div className="desk-seg w-full flex-col">
+          {VEHICLES.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              className="desk-seg-btn w-full justify-between"
+              data-active={vehicle === v.id}
+              onClick={() => setVehicle(v.id)}
+            >
+              <span>{v.label}</span>
+              <span className="font-mono text-[10px] text-slate-400">{v.limit}</span>
+            </button>
+          ))}
+        </div>
+        <label className="flex cursor-pointer items-center gap-2 text-slate-300">
+          <input
+            type="checkbox"
+            className="accent-cyan-500"
+            checked={useIntervention}
+            onChange={(e) => setUseIntervention(e.target.checked)}
+          />
+          Apply active intervention
+        </label>
+        <button type="button" className="desk-btn desk-btn-primary w-full justify-center" onClick={runDispatch}>
+          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          Optimize routes
+        </button>
+        {error ? <p className="text-red-400">{error}</p> : null}
+        {result ? (
+          <div className="space-y-2 rounded border border-desk-border bg-slate-900/70 p-2 font-mono text-[11px]">
+            <p className="text-cyan-200">{result.impact_summary}</p>
+            <p className="text-slate-400">
+              {result.solver_backend} · ETA {result.total_eta_min.toFixed(1)} min · dry{" "}
+              {result.dry_baseline_eta_min.toFixed(1)} min
+            </p>
+            <p>
+              Detour {result.detour_delay_min >= 0 ? "+" : ""}
+              {result.detour_delay_min.toFixed(1)} min · {result.blocked_segments_count} blocked segments
+            </p>
+            {result.infeasible_orders?.length ? (
+              <p className="text-amber-300">
+                Unreachable: {result.infeasible_orders.map((o) => o.name).join(", ")}
+              </p>
+            ) : null}
+            <ul className="space-y-1 text-slate-300">
+              {result.routes.map((route) => (
+                <li key={route.vehicle_id}>
+                  <span className="text-slate-100">{route.depot_name}</span>
+                  <span className="text-slate-500"> · {route.eta_min.toFixed(1)} min · </span>
+                  {route.stops
+                    .filter((s) => s.kind !== "depot")
+                    .map((s) => s.name)
+                    .filter((name, i, arr) => arr.indexOf(name) === i)
+                    .join(" → ") || "standby"}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </aside>
+  );
+}
