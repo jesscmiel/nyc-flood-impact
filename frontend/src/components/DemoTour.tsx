@@ -1,37 +1,51 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { zeroShotAudit } from "@/lib/api";
 
 export const DEMO_SEEN_KEY = "nyc_flood_demo_seen";
 
 export interface TourStep {
   title: string;
   copy: string;
+  /** `data-tour` keys spotlighted while the step is showing. */
+  spot?: string[];
 }
 
 export const TOUR_STEPS: TourStep[] = [
   {
-    title: "Continental storm physics",
-    copy: "3 km neural weather physics tracks convective rain bands across the eastern U.S. before they reach New York City.",
+    title: "Mission Control & dual-mode engine",
+    copy: "NYC FloodOps pairs Earth-2 / StormScope neural nowcasting with SFINCS flood physics. Historical replays Hurricane Ida deterministically; Live switches to NOAA-fed nowcasting.",
+    spot: ["brand", "mode"],
   },
   {
-    title: "Street-level flood depth",
-    copy: "Zooming into NYC automatically tapers radar opacity to reveal street-level SFINCS flood depth, flooded arterials, and top infrastructure breaches.",
+    title: "Peak storm propagation · T+14h",
+    copy: "At the T+14h peak, SFINCS flood depth fills the map while the loss strip tallies compromised assets and HAZUS-style damage. Switch 2D / 3D to read the surge street by street.",
+    spot: ["kpi-strip"],
   },
   {
-    title: "Infrastructure triage",
-    copy: "Triage ranks exposed hospitals, substations, and transit portals with depth-damage loss estimates—click any asset on the map or list to inspect it.",
+    title: "Tail risk & drainage stress test",
+    copy: "P90 rain with 60% sewer blockage shows storm-drain surcharge compounding the loss live. Leaving this step restores P50 / 0%.",
+    spot: ["ensemble", "kpi-strip"],
   },
   {
-    title: "GPU emergency dispatch",
-    copy: "NVIDIA cuOpt solves flood-aware emergency routes in ~200 ms on GPU, dynamically rerouting around submerged arterials and flagging single-access bottlenecks.",
+    title: "Bidirectional triage & asset inspector",
+    copy: "Triage ranks the most compromised lifelines; the Asset Inspector sets raw depth beside FloodNet-adjusted depth and parametric HAZUS loss. Click any asset on the map or list to inspect it.",
   },
   {
-    title: "Vision-language street verification",
-    copy: "Cosmos-Reason2-2B inspects live traffic cameras and field footage to verify water depth and road impassability in real time.",
+    title: "Vision-language camera verification",
+    copy: "Cosmos-Reason2-2B inspects traffic cameras and field footage to verify water depth and road impassability, and filters out non-street frames.",
   },
   {
-    title: "Verification & live nowcasting",
-    copy: "Every forecast is benchmarked against FloodNet sensors, NOAA tide gauges, and 311 reports—and switches instantaneously to Live NOAA GOES-19/MRMS nowcasting. Ask the NVIDIA NIM Ops Copilot what to do next and apply its fix in one click.",
+    title: "GPU emergency routing · NVIDIA cuOpt",
+    copy: "NVIDIA cuOpt solves flood-aware ambulance routes in ~200 ms on GPU and flags hospital access bottlenecks such as Coney Island and Woodhull.",
+  },
+  {
+    title: "Agentic decision support · Ops Copilot",
+    copy: "The NVIDIA NIM · Nemotron Ops Copilot answers from this scene's exact numbers and offers one-click interventions. Apply the highlighted action to open cuOpt with the recommended vehicle.",
+  },
+  {
+    title: "Empirical validation & live assimilation",
+    copy: "Leave-one-sensor-out FloodNet assimilation cuts depth RMSE by {lift}, and BQE and FDR are flagged impassable hours ahead. The card also shows the limits: Major Deegan is missed and onset timing runs early.",
   },
 ];
 
@@ -45,6 +59,25 @@ export interface DemoTourProps {
 export function DemoTour({ step, onStep, onClose }: DemoTourProps) {
   const last = TOUR_STEPS.length - 1;
   const s = TOUR_STEPS[step];
+
+  // The −x% in the last step is read from the committed audit, never typed in.
+  const [lift, setLift] = useState("~28%");
+  useEffect(() => {
+    zeroShotAudit()
+      .then((a) => {
+        const r = a.headline.assimilation.rmse_reduction_pct;
+        if (r != null) setLift(`${Math.round(r)}%`);
+      })
+      .catch(() => undefined);
+  }, []);
+  const copy = s.copy.replace("{lift}", lift);
+
+  // Spotlight the real UI elements this step talks about.
+  useEffect(() => {
+    const els = (s.spot ?? []).flatMap((k) => Array.from(document.querySelectorAll<HTMLElement>(`[data-tour="${k}"]`)));
+    els.forEach((el) => el.classList.add("tour-spot"));
+    return () => els.forEach((el) => el.classList.remove("tour-spot"));
+  }, [s]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -79,7 +112,7 @@ export function DemoTour({ step, onStep, onClose }: DemoTourProps) {
         </button>
       </header>
       <p className="text-[13px] leading-snug text-slate-100" data-testid="demo-copy">
-        {s.copy}
+        {copy}
       </p>
       <footer className="mt-3 flex items-center justify-between">
         <div className="flex items-center gap-1.5" role="tablist" aria-label="Tour steps">

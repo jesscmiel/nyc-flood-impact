@@ -2065,10 +2065,13 @@ export function MapCanvas({
             ) : null}
           </div>
         </div>
-        <div className="desk-glass rounded-lg px-2 py-1.5 font-mono text-[10px] text-slate-200">
+        <div className="desk-glass rounded-lg px-2 py-1.5 font-mono text-[10px] text-slate-200" data-tour="kpi-strip">
           <p className="text-[9px] uppercase tracking-wider text-slate-500">
             Compromised @ {isLive ? `+${stepMinutes}m` : `+${stepMinutes}m`}
           </p>
+          {scene?.loss?.total_musd != null ? (
+            <p data-testid="kpi-loss">Est. loss ${Math.round(Number(scene.loss.total_musd))}M</p>
+          ) : null}
           <p>Top breaches {dryClear ? 0 : topBreaches.length}</p>
           <p data-testid="compromised-assets-count">Compromised assets {compromisedCount}</p>
           <p>

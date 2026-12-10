@@ -9,6 +9,8 @@ export interface AssetInspectorProps {
   live: boolean;
   t0Utc?: string | null;
   topBreachRank: number | null;
+  /** FloodNet-measured model depth bias (m) from Validate; shows depth with that bias removed beside the raw depth. */
+  depthBiasM?: number | null;
   /** Shift left of a right-hand drawer (Dispatch) so both stay visible. */
   shifted?: boolean;
   onClose: () => void;
@@ -28,6 +30,7 @@ export function AssetInspector({
   live,
   t0Utc,
   topBreachRank,
+  depthBiasM,
   shifted = false,
   onClose,
   onDispatch,
@@ -46,6 +49,11 @@ export function AssetInspector({
   const sev = severityOf(now);
   const damage = asset.damage_usd;
   const adjusted = asset.damage_usd_bias_adjusted;
+  // Same rule as the loss model: the peak is lowered by the bias, the time course is kept.
+  const bias = Number(depthBiasM ?? 0);
+  const keep = peak.depth > 0 && bias > 0 ? Math.max(0, peak.depth - bias) / peak.depth : 1;
+  const nowAdj = now * keep;
+  const peakAdj = peak.depth * keep;
   const where = [asset.borough_name, asset.locator].filter(Boolean).join(" · ");
 
   return (
@@ -101,11 +109,17 @@ export function AssetInspector({
             {now.toFixed(2)} m · {(now * 39.3701).toFixed(1)} in
           </dd>
           <dd className="text-[10px] text-slate-500">{frameLabel(frame, { live, t0Utc })}</dd>
+          {bias > 0 ? (
+            <dd className="text-[10px] text-cyan-300" data-testid="inspector-depth-adjusted">
+              FloodNet-adjusted {nowAdj.toFixed(2)} m
+            </dd>
+          ) : null}
         </div>
         <div>
           <dt className="text-[9px] uppercase tracking-wider text-slate-500">Forecast peak</dt>
           <dd className="text-slate-50">{peak.depth.toFixed(2)} m</dd>
           <dd className="text-[10px] text-slate-500">{frameLabel(peak.frame, { live, t0Utc })}</dd>
+          {bias > 0 ? <dd className="text-[10px] text-cyan-300">FloodNet-adjusted {peakAdj.toFixed(2)} m</dd> : null}
         </div>
         <div className="col-span-2 border-t border-slate-800 pt-1.5">
           <dt className="text-[9px] uppercase tracking-wider text-slate-500">Estimated damage at peak</dt>

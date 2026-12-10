@@ -223,7 +223,8 @@ export default function App() {
   const liveQueryReady = nowcast !== null && (readySnapshot !== null || !nowcast.snapshot_id);
   const { scene, loading, error, refresh } = useScene(sceneQuery, eventMode !== "live" || liveQueryReady);
 
-  // Each step drives the real app state (idempotent, so Back simply re-applies the previous step).
+  // Each step drives the real app state, and every step re-asserts the clean defaults (P50 / sewer 0%), so Back, Next
+  // and the dots always land in a known state and leaving the stress-test step restores them.
   useEffect(() => {
     if (tourStep == null) return;
     const e = tourEntry.current;
@@ -232,30 +233,32 @@ export default function App() {
     e.hourDone = -1;
     e.assetDone = -1;
     void prefetchCosmos(84, "ida_2021").catch(() => undefined); // ~30 s real VLM run → resident before step 5
-    setCopilotOpen(false); // the tour owns the left slot (Triage / Validate)
-    setDispatchLaunch(null);
+    setCopilotOpen(tourStep === 6); // the Copilot owns the left slot in step 7 only
+    setDispatchLaunch(tourStep === 5 ? { vehicle: "ambulance", nonce: 1000 + e.seq } : null); // baseline, as the Copilot quotes
     setEventMode("historical");
     setMapMode("2D");
-    if (tourStep !== 2) setSelectedAssetId(null);
+    setQuantile(tourStep === 2 ? "P90" : "P50");
+    setSewer(tourStep === 2 ? 60 : 0);
+    if (tourStep !== 3) setSelectedAssetId(null);
     switch (tourStep) {
-      case 0:
+      case 0: // Mission Control: Historical (Ida), continental rain physics at T+6h
         setOpenDrawer(null);
         pulseLayer("radar");
         flyView("conus");
         break;
-      case 1:
+      case 1: // peak storm: flood depth over NYC
         setOpenDrawer(null);
         pulseLayer("flood");
         flyView("nyc", 12.2);
         break;
-      case 2:
+      case 2: // tail risk: P90 + 60% sewer blockage
+        setOpenDrawer(null);
+        pulseLayer("flood");
+        flyView("nyc", 11.2);
+        break;
+      case 3: // triage + inspector (selection waits for the P50 scene, effect below)
         pulseLayer("flood");
         setOpenDrawer("triage");
-        break; // asset selection waits for the historical scene (effect below)
-      case 3:
-        pulseLayer("flood");
-        setOpenDrawer("dispatch");
-        flyView("nyc", 11.2);
         break;
       case 4:
         pulseLayer("flood");
@@ -263,6 +266,16 @@ export default function App() {
         flyView("nyc", 11.2);
         break;
       case 5:
+        pulseLayer("flood");
+        setOpenDrawer("dispatch");
+        flyView("nyc", 11.2);
+        break;
+      case 6: // Copilot (left) with nothing on the right
+        pulseLayer("flood");
+        setOpenDrawer(null);
+        flyView("nyc", 11.2);
+        break;
+      case 7:
         pulseLayer("flood");
         setOpenDrawer("validation");
         flyView("nyc", 11.2);
@@ -281,19 +294,22 @@ export default function App() {
   // Step 3: select the top compromised lifeline once the historical scene is on screen.
   useEffect(() => {
     const e = tourEntry.current;
-    if (tourStep !== 2 || e.assetDone === e.seq) return;
-    if (scene?.live_status?.mode !== "historical") return;
+    if (tourStep !== 3 || e.assetDone === e.seq) return;
+    if (scene?.live_status?.mode !== "historical" || scene.config?.percentile !== "P50" || sewer !== 0) return; // the clean P50 scene
     const top = topBreaches(scene.assets ?? scene.classified_assets ?? [], 84)[0];
     if (!top) return;
     e.assetDone = e.seq;
     selectFromList(top.a.id);
-  }, [tourStep, scene, selectFromList]);
+  }, [tourStep, scene, sewer, selectFromList]);
 
   const closeTour = useCallback(() => {
     setTourStep(null);
     setOpenDrawer(null);
     setCopilotOpen(false);
     setSelectedAssetId(null);
+    setDispatchLaunch(null);
+    setQuantile("P50"); // clean defaults to explore from
+    setSewer(0);
     try {
       window.localStorage.setItem(DEMO_SEEN_KEY, "1");
     } catch {
@@ -520,6 +536,7 @@ export default function App() {
           live={eventMode === "live"}
           t0Utc={eventMode === "live" ? readyT0 : null}
           topBreachRank={selectedRank}
+          depthBiasM={scene?.loss?.bias_adjusted?.depth_bias_m ?? null}
           shifted={openDrawer === "dispatch"}
           onClose={() => setSelectedAssetId(null)}
           onDispatch={() => setOpenDrawer("dispatch")}
@@ -567,6 +584,11 @@ export default function App() {
           selectedAssetId={selectedAssetId}
           onApply={applyCopilotAction}
           onClose={() => setCopilotOpen(false)}
+          autoPrompt={
+            tourStep === 6 && eventMode === "historical" && timeline.hour === 84 && quantile === "P50" && sewer === 0
+              ? "Which hospitals lose ambulance access and what intervention should we deploy?"
+              : null
+          }
         />
       ) : null}
       {tourStep != null ? <DemoTour step={tourStep} onStep={setTourStep} onClose={closeTour} /> : null}

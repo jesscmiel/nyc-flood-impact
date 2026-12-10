@@ -83,14 +83,14 @@ export function TopBar({
   const historical = eventMode === "historical";
   return (
     <header className="desk-glass pointer-events-auto absolute left-3 right-3 top-3 z-40 flex flex-nowrap items-center gap-2 overflow-x-auto rounded-lg px-3 py-2">
-      <div className="flex min-w-[200px] flex-col">
+      <div className="flex min-w-[200px] flex-col" data-tour="brand">
         <span className="font-mono text-[10px] uppercase tracking-widest text-cyan-500/80">
-          NYC Flood Decision Desk
+          NYC FloodOps
         </span>
         <span className="text-sm font-semibold text-slate-100">Mission Control</span>
       </div>
 
-      <div className="desk-seg" role="group" aria-label="Event mode">
+      <div className="desk-seg" role="group" aria-label="Event mode" data-tour="mode">
         <button
           type="button"
           className="desk-seg-btn"
@@ -120,7 +120,7 @@ export function TopBar({
       ) : null}
 
       {historical ? (
-        <div className="flex shrink-0 flex-nowrap items-center gap-1" data-testid="hindcast-controls">
+        <div className="flex shrink-0 flex-nowrap items-center gap-1" data-testid="hindcast-controls" data-tour="ensemble">
           <div className="desk-seg !gap-0" role="group" aria-label="Quantile">
             {QUANTILES.map((q) => (
               <button

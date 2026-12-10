@@ -82,6 +82,8 @@ export interface OpsCopilotProps {
   selectedAssetId: string | null;
   onApply: (action: AgentAction) => void;
   onClose: () => void;
+  /** Demo tour: ask this once (skipped if it was already asked) and spotlight the first recommended action. */
+  autoPrompt?: string | null;
 }
 
 export function OpsCopilot({
@@ -95,6 +97,7 @@ export function OpsCopilot({
   selectedAssetId,
   onApply,
   onClose,
+  autoPrompt = null,
 }: OpsCopilotProps) {
   const [draft, setDraft] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -115,8 +118,23 @@ export function OpsCopilot({
   );
 
   useEffect(() => {
+    if (!autoPrompt || busy) return;
+    if (messages.some((m) => m.role === "user" && m.text === autoPrompt)) return;
+    send(autoPrompt);
+  }, [autoPrompt, busy, messages, send]);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, busy]);
+
+  // Tour: the answer to the auto question gets its first action spotlighted and scrolled into view.
+  const spotId = autoPrompt
+    ? [...messages].reverse().find((m) => m.role === "assistant" && m.response?.recommended_actions.length)?.id
+    : undefined;
+  const spotRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (spotId != null) spotRef.current?.scrollIntoView({ block: "center" });
+  }, [spotId]);
 
   return (
     <aside className="desk-drawer left-3 top-24 !max-h-[min(74vh,600px)]" data-testid="ops-copilot" aria-label="Ops Copilot">
@@ -174,14 +192,15 @@ export function OpsCopilot({
                   </ul>
                   {m.response.recommended_actions.length ? (
                     <div className="mt-2 flex flex-col gap-1.5" data-testid="copilot-actions">
-                      {m.response.recommended_actions.map((a) => {
+                      {m.response.recommended_actions.map((a, ai) => {
                         const Icon = ACTION_ICON[a.type] ?? Zap;
                         const done = m.applied.includes(a.id);
                         return (
                           <button
                             key={a.id}
                             type="button"
-                            className="desk-btn !justify-between !px-2 !py-1.5 text-left text-[11px]"
+                            className={`desk-btn !justify-between !px-2 !py-1.5 text-left text-[11px] ${spotId === m.id && ai === 0 ? "tour-spot" : ""}`}
+                            ref={spotId === m.id && ai === 0 ? spotRef : undefined}
                             data-testid={`copilot-action-${a.type}`}
                             onClick={() => {
                               onApply(a);
