@@ -110,6 +110,7 @@ export function EnsembleVerification({ sewer }: { sewer: number }) {
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -121,7 +122,7 @@ export function EnsembleVerification({ sewer }: { sewer: number }) {
     return () => {
       live = false;
     };
-  }, [sewer]);
+  }, [sewer, attempt]);
 
   const panels: Panel[] = useMemo(() => {
     if (!data) return [];
@@ -157,7 +158,15 @@ export function EnsembleVerification({ sewer }: { sewer: number }) {
     ];
   }, [data]);
 
-  if (error) return <p className="text-red-400">Ensemble verification failed: {error}</p>;
+  if (error)
+    return (
+      <div className="space-y-1">
+        <p className="text-red-400">Ensemble verification failed: {error}</p>
+        <button type="button" className="desk-btn !px-2 text-[10px]" onClick={() => setAttempt((a) => a + 1)}>
+          Retry
+        </button>
+      </div>
+    );
   if (!data)
     return (
       <p className="flex items-center gap-2 text-slate-400">

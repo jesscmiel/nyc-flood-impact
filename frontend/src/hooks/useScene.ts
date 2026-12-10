@@ -31,6 +31,7 @@ export function useScene(query: Omit<SceneQuery, "hour"> & { hour?: number }): U
       assimilate_live: query.assimilate_live,
       hour: 14,
       mode: query.mode || (query.event_id === "live" ? "live" : "historical"),
+      snapshot: query.snapshot,
     };
     fetchScene(q)
       .then((data) => {
@@ -58,6 +59,7 @@ export function useScene(query: Omit<SceneQuery, "hour"> & { hour?: number }): U
     query.sewer_clogging,
     query.assimilate_live,
     query.mode,
+    query.snapshot,
     tick,
   ]);
 

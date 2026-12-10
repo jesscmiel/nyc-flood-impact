@@ -3,6 +3,8 @@ import { MapCanvas, type PreloadState } from "@/components/MapCanvas";
 import { TimelineBar } from "@/components/TimelineBar";
 import { TopBar } from "@/components/TopBar";
 import { WeatherWidget } from "@/components/WeatherWidget";
+import { AssetInspector } from "@/components/AssetInspector";
+import { topBreaches } from "@/lib/assets";
 import { CosmosDrawer } from "@/components/drawers/CosmosDrawer";
 import { DispatchDrawer } from "@/components/drawers/DispatchDrawer";
 import { TriageDrawer } from "@/components/drawers/TriageDrawer";
@@ -33,11 +35,22 @@ export default function App() {
   const [forceLayer, setForceLayer] = useState<MapLayerId | null>(null);
   const [dispatchRoutes, setDispatchRoutes] = useState<DispatchRouteOverlay[] | null>(null);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  /** One flyTo per nonce (Triage click / Inspect 3D Block); map clicks select without moving the camera. */
+  const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number; zoom?: number; pitch?: number } | null>(
+    null,
+  );
+  const selectFromList = useCallback((id: string | null) => {
+    setSelectedAssetId(id);
+    if (id) setFocusRequest((cur) => ({ id, nonce: (cur?.nonce ?? 0) + 1, zoom: 14.5 }));
+  }, []);
   const [nowcast, setNowcast] = useState<NowcastStatus | null>(null);
   const [preload, setPreload] = useState<PreloadState>({ phase: "idle", ready: 0, total: 37 });
   const [reloadPhase, setReloadPhase] = useState<string | null>(null);
   /** Snapshot id handed to the map only once its frames are fully rendered (state "ready"). */
   const [readySnapshot, setReadySnapshot] = useState<string | null>(null);
+  /** t=0 (observation anchor) of the snapshot the map is actually showing. */
+  const [readyT0, setReadyT0] = useState<string | null>(null);
+  const [reloadError, setReloadError] = useState<string | null>(null);
 
   const liveSteps = nowcast?.n_steps && nowcast.n_steps > 1 ? nowcast.n_steps : 37;
   const timeline = useTimeline({
@@ -52,8 +65,9 @@ export default function App() {
   useEffect(() => {
     if (nowcast?.snapshot_id && nowcast.state === "ready" && !nowcast.running) {
       setReadySnapshot(nowcast.snapshot_id);
+      setReadyT0(nowcast.t0_utc || nowcast.observation_window?.t0_utc || null);
     }
-  }, [nowcast?.snapshot_id, nowcast?.state, nowcast?.running]);
+  }, [nowcast?.snapshot_id, nowcast?.state, nowcast?.running, nowcast?.t0_utc, nowcast?.observation_window?.t0_utc]);
 
   useEffect(() => {
     if (eventMode !== "live") return;
@@ -80,9 +94,11 @@ export default function App() {
   // Play unlocks only when 100% of frames are decoded AND mounted as GPU layers.
   const playLocked = reloadBusy || preload.phase !== "ready";
   const reloadLive = useCallback(async () => {
-    setReloadPhase("Fetching GOES/MRMS");
+    setReloadError(null);
+    setReloadPhase("Fetching latest GOES-19/MRMS scan");
     setNowcast((cur) => ({ ...(cur || {}), state: "fetching_obs", running: true, progress_pct: 3 }));
     try {
+      const before = nowcast?.snapshot_id ?? null;
       const status = await reloadNowcast();
       setNowcast(status);
       setReloadPhase("StormScope GPU");
@@ -90,16 +106,20 @@ export default function App() {
       for (let i = 0; i < 1800; i++) {  // real StormScope rollout takes ~20 min on the RTX 4090
         const st = await fetchNowcastStatus();
         setNowcast(st);
-        if (st.state === "ready" || (!st.running && st.snapshot_id)) return;
+        if (!st.running) {
+          if (st.error) setReloadError(`Update Live Forecast failed: ${st.error}`);
+          else if (st.snapshot_id && st.snapshot_id !== before) timeline.setHour(0); // jump to the new t=0
+          return;
+        }
         setReloadPhase(st.state === "rendering_frames" ? "Rendering frames" : `StormScope GPU ${st.progress_pct ?? 0}%${st.tiles_total ? ` · tile ${Math.min((st.tiles_done ?? 0) + 1, st.tiles_total)}/${st.tiles_total}` : ""}`);
         await new Promise((r) => window.setTimeout(r, 1500));
       }
-    } catch {
-      /* ignore */
+    } catch (e) {
+      setReloadError(`Update Live Forecast failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setReloadPhase(null);
     }
-  }, []);
+  }, [nowcast?.snapshot_id, timeline.setHour]);
 
   const preloadPill = useMemo(() => {
     if (!preloading) return null;
@@ -138,15 +158,16 @@ export default function App() {
 
   const icechunkLabel = useMemo(() => {
     if (eventMode !== "live") return null;
-    const t0 = nowcast?.t0_utc || nowcast?.observation_window?.t0_utc || "—";
+    const t0 = readyT0 || nowcast?.t0_utc || nowcast?.observation_window?.t0_utc || "—";
     const clock = String(t0).slice(11, 16) || "—";
+    const lat = nowcast?.running ? null : nowcast?.observation_window?.upstream_latency_min;
     const cached = `${preload.phase === "ready" ? preload.total : preload.ready}/${preload.total}`;
     const state =
       nowcast?.state && nowcast.state !== "ready" && nowcast.state !== "idle"
         ? ` · ${nowcast.progress_pct ?? 0}%`
         : "";
-    return `Icechunk · ${clock}Z · ${cached}${state}`;
-  }, [eventMode, nowcast, preload]);
+    return `Icechunk · t0 ${clock}Z${lat != null ? ` · NOAA lag ${Math.round(lat)}m` : ""} · ${cached}${state}`;
+  }, [eventMode, nowcast, preload, readyT0]);
 
   const sceneQuery = useMemo(
     () => ({
@@ -154,13 +175,24 @@ export default function App() {
       scenario,
       quantile,
       sewer_clogging: sewer,
-      assimilate_live: assimilate || eventMode === "live",
+      assimilate_live: eventMode === "live" && assimilate, // never against the historical replay
       mode: eventMode,
+      snapshot: eventMode === "live" ? readySnapshot : null,
     }),
-    [eventId, scenario, quantile, sewer, assimilate, eventMode],
+    [eventId, scenario, quantile, sewer, assimilate, eventMode, readySnapshot],
   );
 
   const { scene, loading, error, refresh } = useScene(sceneQuery);
+  const sceneAssets = useMemo(() => scene?.assets ?? scene?.classified_assets ?? [], [scene]);
+  const selectedAsset = useMemo(
+    () => (selectedAssetId ? sceneAssets.find((a) => a.id === selectedAssetId) ?? null : null),
+    [sceneAssets, selectedAssetId],
+  );
+  const selectedRank = useMemo(() => {
+    if (!selectedAssetId) return null;
+    const i = topBreaches(sceneAssets, timeline.hour).findIndex((r) => r.a.id === selectedAssetId);
+    return i >= 0 ? i + 1 : null;
+  }, [sceneAssets, selectedAssetId, timeline.hour]);
 
   useEffect(() => {
     if (eventMode === "live" && scene?.live_status) {
@@ -215,6 +247,8 @@ export default function App() {
         forceLayer={forceLayer}
         dispatchRoutes={dispatchRoutes}
         selectedAssetId={selectedAssetId}
+        onSelectAsset={setSelectedAssetId}
+        focusRequest={focusRequest}
         snapshotId={eventMode === "live" ? readySnapshot : null}
         liveSteps={liveSteps}
         onPreload={onPreload}
@@ -274,7 +308,7 @@ export default function App() {
         onSpeed={timeline.setSpeed}
         onPeak={timeline.jumpToPeak}
         peakHour={timeline.peakHour}
-        validTimeUtc={scene?.live_status?.valid_time_utc}
+        validTimeUtc={(eventMode === "live" && readyT0) || scene?.live_status?.valid_time_utc}
         stormStartIso={scene?.live_status?.storm_start_iso}
         eventId={eventId}
         liveMaxMinutes={(liveSteps - 1) * 10}
@@ -291,14 +325,40 @@ export default function App() {
       ) : null}
 
       {error ? <SceneErrorBar message={error} onRetry={refresh} /> : null}
+      {reloadError && eventMode === "live" ? (
+        <SceneErrorBar
+          label="Live forecast"
+          offset
+          message={reloadError.replace(/^Update Live Forecast failed: /, "update failed: ")}
+          onRetry={() => {
+            void reloadLive();
+          }}
+        />
+      ) : null}
 
       {openDrawer === "triage" ? (
         <TriageDrawer
           scene={scene}
           currentHour={timeline.hour}
           selectedAssetId={selectedAssetId}
-          onSelectAsset={setSelectedAssetId}
+          onSelectAsset={selectFromList}
           onClose={() => setOpenDrawer(null)}
+        />
+      ) : null}
+      {selectedAsset ? (
+        <AssetInspector
+          asset={selectedAsset}
+          frame={timeline.hour}
+          live={eventMode === "live"}
+          t0Utc={eventMode === "live" ? readyT0 : null}
+          topBreachRank={selectedRank}
+          shifted={openDrawer === "dispatch"}
+          onClose={() => setSelectedAssetId(null)}
+          onDispatch={() => setOpenDrawer("dispatch")}
+          onInspect3D={() => {
+            setMapMode("3D");
+            setFocusRequest((cur) => ({ id: selectedAsset.id, nonce: (cur?.nonce ?? 0) + 1, zoom: 16.2, pitch: 60 }));
+          }}
         />
       ) : null}
       {openDrawer === "dispatch" ? (
@@ -333,10 +393,25 @@ export default function App() {
   );
 }
 
-function SceneErrorBar({ message, onRetry }: { message: string; onRetry: () => void }) {
+function SceneErrorBar({
+  message,
+  onRetry,
+  label = "Scene error",
+  offset = false,
+}: {
+  message: string;
+  onRetry: () => void;
+  label?: string;
+  offset?: boolean;
+}) {
   return (
-    <div className="pointer-events-auto absolute left-1/2 top-20 z-50 -translate-x-1/2 rounded border border-red-500/40 bg-slate-950/95 px-3 py-2 text-xs text-red-200">
-      Scene error: {message.slice(0, 120)}
+    <div
+      className={`pointer-events-auto absolute left-1/2 ${offset ? "top-32" : "top-20"} z-50 max-w-[70vw] -translate-x-1/2 rounded border border-red-500/40 bg-slate-950/95 px-3 py-2 text-xs text-red-200`}
+      role="alert"
+      data-testid={offset ? "reload-error" : "scene-error"}
+      title={message}
+    >
+      {label}: {message.slice(0, 160)}
       <button type="button" className="ml-2 text-cyan-400 underline" onClick={onRetry}>
         Retry
       </button>

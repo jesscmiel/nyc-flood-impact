@@ -14,6 +14,8 @@ export interface SceneQuery {
   assimilate_live: boolean;
   hour: number;
   mode?: EventMode;
+  /** Live: the serving StormScope snapshot — a new snapshot refetches the scene (fresh t=0). */
+  snapshot?: string | null;
 }
 
 export interface HealthResponse {
@@ -63,6 +65,7 @@ export interface BuildingFootprint3D {
 
 export interface SceneData {
   config: SceneConfig;
+  loss?: SceneLoss;
   flood_overlay?: FloodOverlay;
   flood_cells?: FloodCell[];
   buildings?: GeoFeatureCollection;
@@ -116,6 +119,35 @@ export interface ClassifiedAsset {
   polygon?: number[][];
   height_m?: number;
   asset_threshold_m?: number;
+  /** Borough from NYC DCP borough polygons (server-side point-in-polygon). */
+  borough_name?: string;
+  borough?: string;
+  /** Street address (facilities) or line + routes (subway). */
+  locator?: string | null;
+  /** HAZUS-style damage at the asset's forecast peak (see scene.loss.basis). */
+  damage_usd?: number;
+  damage_usd_bias_adjusted?: number;
+  replacement_usd?: number;
+  damage_ratio?: number;
+  loss_sector?: "buildings" | "lifelines_transit" | "arterial_roads";
+}
+
+export interface LossSector {
+  label: string;
+  musd: number;
+  n_assets: number;
+  n_damaged: number;
+}
+
+export interface SceneLoss {
+  method?: string;
+  evaluated_at?: string;
+  total_musd?: number;
+  sectors?: Record<"buildings" | "lifelines_transit" | "arterial_roads", LossSector>;
+  basis?: string[];
+  bias_adjusted?: { depth_bias_m: number; total_musd: number; sectors: Record<string, LossSector> };
+  bias_source?: string;
+  error?: string;
 }
 
 export interface FloodCell {

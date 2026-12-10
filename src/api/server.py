@@ -255,8 +255,18 @@ def _scene_cache_key(
         int(sewer_clogging),
         bool(assimilate_live),
         str(mode),
-        "icechunk-311-v1",
+        "icechunk-311-v1+loss-v2",
     )
+
+
+def _serving_nowcast_snapshot() -> str | None:
+    try:
+        from forecast.stormscope_nowcast import _LOCK, _PIPELINE
+
+        with _LOCK:
+            return str(_PIPELINE.get("snapshot_id") or "") or None
+    except Exception:
+        return None
 
 
 def _cache_put(key: tuple[Any, ...], payload: dict[str, Any]) -> None:
@@ -958,6 +968,7 @@ def _build_cockpit_payload(
         meta["n_buildings_3d"] = len(live.get("building_footprints_3d") or [])
         meta["n_assets"] = len(live_assets)
         live["meta"] = meta
+        _attach_scene_loss(live)
         return _sanitize_json_values(live)
 
     data = _load_raw_product_scene(event_id=event_id, scenario=scenario, quantile=quantile, hour=hour)
@@ -979,7 +990,14 @@ def _build_cockpit_payload(
 
     flood_cells = _build_flood_cells(data, sewer_clogging=sewer_clogging, quantile=quantile, scenario=scenario)
     live_telemetry: dict[str, Any]
-    if assimilate_live:
+    if assimilate_live and event_id != "live":
+        # Live observation assimilation is a Live-mode feature; a historical replay is never nudged with it.
+        live_telemetry = {
+            "assimilated": False,
+            "mode": "off",
+            "reason": "Assimilate live is only available in Live mode (historical replay)",
+        }
+    elif assimilate_live:
         live_telemetry = _assimilate_real_with_timeout(
             flood_cells, event_id=event_id, mode="historical", step=int(hour) * 6
         )
@@ -1163,7 +1181,97 @@ def _build_cockpit_payload(
             "hist_step_minutes": HIST_STEP_MINUTES,
         },
     }
+    # Bias correction = the measured bias of the UNPERTURBED model (sewer gain 1.0). Re-validating each sewer
+    # what-if would subtract the what-if's own extra depth back out and make the adjusted loss fall with blockage.
+    vm = payload["validation_metrics"]
+    base_vm = vm if abs(float(sewer_gain) - 1.0) < 1e-9 else _validation_real(flood_cells, reports_311, event_id, 1.0)
+    payload["loss_bias_reference"] = {
+        "bias_m": base_vm.get("bias_m"),
+        "n_floodnet": base_vm.get("n_floodnet"),
+        "status": base_vm.get("status"),
+    }
+    _attach_scene_loss(payload)
     return _sanitize_json_values(payload)
+
+
+_LOCATOR_CACHE: dict[str, Any] = {}
+
+
+def _asset_locators() -> dict[str, Any]:
+    """Borough polygons (NYC DCP) + facility addresses / subway lines, loaded once."""
+    if _LOCATOR_CACHE:
+        return _LOCATOR_CACHE
+    boroughs: list[tuple[str, Any]] = []
+    try:
+        from shapely.geometry import shape
+        from shapely.prepared import prep
+
+        gj = json.loads((REPO_ROOT / "data/raw/landcover/nyc_boroughs2.geojson").read_text(encoding="utf-8"))
+        boroughs = [(str(f["properties"]["BoroName"]), prep(shape(f["geometry"]))) for f in gj.get("features") or []]
+    except Exception:
+        logger.exception("borough polygons unavailable")
+    facilities: dict[str, str] = {}
+    stations: dict[str, str] = {}
+    try:
+        for r in json.loads((REPO_ROOT / "data/raw/infrastructure/facilities_ji82_xba5_rows.json").read_text(encoding="utf-8")):
+            if r.get("uid") and r.get("address"):
+                facilities[str(r["uid"])] = str(r["address"]).title()
+    except Exception:
+        pass
+    try:
+        for r in json.loads((REPO_ROOT / "data/raw/infrastructure/mta_stations_39hk_dx4f_rows.json").read_text(encoding="utf-8")):
+            if r.get("gtfs_stop_id"):
+                stations[str(r["gtfs_stop_id"])] = f"{r.get('line') or ''} line · {r.get('daytime_routes') or ''}".strip(" ·")
+    except Exception:
+        pass
+    _LOCATOR_CACHE.update({"boroughs": boroughs, "facilities": facilities, "stations": stations})
+    return _LOCATOR_CACHE
+
+
+def _attach_asset_locations(assets: list[dict[str, Any]]) -> None:
+    loc = _asset_locators()
+    try:
+        from shapely.geometry import Point
+    except Exception:
+        return
+    for a in assets:
+        try:
+            lon, lat = float(a["lon"]), float(a["lat"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        pt = Point(lon, lat)
+        boro = next((name for name, poly in loc["boroughs"] if poly.contains(pt)), None)
+        a["borough_name"] = boro or "Outside NYC boroughs"
+        aid = str(a.get("id") or "")
+        if aid.startswith("facilities:uid:"):
+            a.setdefault("locator", loc["facilities"].get(aid.split(":", 2)[2]))
+        elif aid.startswith("stations:gtfs:"):
+            a.setdefault("locator", loc["stations"].get(aid.split(":", 2)[2]))
+
+
+def _attach_scene_loss(payload: dict[str, Any]) -> None:
+    """HAZUS-style sector loss + per-asset damage (replaces the old $85k/m heuristic KPI)."""
+    try:
+        from impact.scene_loss import attach_asset_losses, scene_loss
+
+        vm = payload.get("loss_bias_reference") or payload.get("validation_metrics") or {}
+        bias = vm.get("bias_m") if vm.get("status") == "ok" and int(vm.get("n_floodnet") or 0) >= 3 else None
+        bias_f = float(bias) if isinstance(bias, (int, float)) else None
+        assets = list(payload.get("assets") or [])
+        _attach_asset_locations(assets)
+        attach_asset_losses(assets, depth_bias_m=bias_f)
+        loss = scene_loss(assets, depth_bias_m=bias_f)
+        if bias_f is not None:
+            loss["bias_source"] = f"FloodNet peak-depth bias of the unperturbed model (n={vm.get('n_floodnet')} sensors, Validate)"
+        kpis = dict(payload.get("kpis") or {})
+        if "estimated_loss_million_usd" in kpis:
+            kpis["estimated_loss_million_usd_legacy_heuristic"] = kpis["estimated_loss_million_usd"]
+        kpis["estimated_loss_million_usd"] = loss["total_musd"]
+        payload["kpis"] = kpis
+        payload["loss"] = loss
+    except Exception as exc:  # loss is a derived product — never take the scene down
+        logger.exception("scene loss failed")
+        payload["loss"] = {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _load_scene_dict(
@@ -1180,6 +1288,10 @@ def _load_scene_dict(
     mode_norm = "live" if str(mode).lower() == "live" or event_id == "live" else "historical"
     # Live scenes use the 60s StormScope cache; still memoize cockpit wrapper briefly
     key = _scene_cache_key(event_id, scenario, quantile, sewer_clogging, assimilate_live, mode_norm)
+    if mode_norm == "live":
+        # A Live scene belongs to ONE StormScope snapshot: when Update Live Forecast commits a new snapshot the
+        # cached scene (and its t=0 valid_time_utc) must not be served any more.
+        key = key + (_serving_nowcast_snapshot(),)
     if key in _SCENE_CACHE:
         hit = dict(_SCENE_CACHE[key])
         meta = dict(hit.get("meta") or {})
@@ -1821,6 +1933,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail=str(exc)[:240]) from exc
 
     @app.get("/api/validation/ensemble")
+    @app.get("/api/validate/ensemble")  # alias
     def validation_ensemble(sewer_clogging: int = Query(0, ge=0, le=100)) -> JSONResponse:
         """Ida hindcast ensemble spread (P10/P50/P90 × S01–S07) vs observed rain, FloodNet depth and 311."""
         try:

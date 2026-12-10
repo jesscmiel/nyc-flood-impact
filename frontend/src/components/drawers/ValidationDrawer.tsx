@@ -46,6 +46,7 @@ export function ValidationDrawer({ scene, hour, sewer, onClose, eventId }: Valid
       </div>
       <div className="space-y-3 overflow-y-auto p-3 text-xs">
         {eventId !== "live" ? <EnsembleVerification sewer={sewer} /> : null}
+        {eventId === "live" ? (
         <div className="rounded border border-desk-border bg-slate-900/70 p-2 font-mono text-[10px]">
           <p className="text-slate-500">Assimilate live</p>
           {scene?.live_telemetry?.assimilated ? (
@@ -59,6 +60,7 @@ export function ValidationDrawer({ scene, hour, sewer, onClose, eventId }: Valid
             </p>
           )}
         </div>
+        ) : null}
         <MetricsPanel metrics={metrics} demSha={scene?.dem_sha} />
         <button type="button" className="desk-btn desk-btn-primary w-full justify-center" onClick={archive}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}

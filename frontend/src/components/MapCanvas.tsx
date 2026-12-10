@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { MapboxOverlay } from "@deck.gl/mapbox";
+import { topBreaches as computeTopBreaches } from "@/lib/assets";
 import type { PickingInfo } from "@deck.gl/core";
 import { BitmapLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
 import type {
@@ -44,7 +45,6 @@ const COMPROMISED_ROADS_CASING = "compromised-roads-casing";
 const COMPROMISED_ROADS_LAYER = "compromised-roads-core";
 const CITY_3D_PITCH = 52;
 const CITY_3D_BEARING = -18;
-const TOP_BREACHES = 8;
 const CONUS_BOUNDS = { west: -125, south: 24, east: -66, north: 50 };
 const CONUS_COORDINATES: [[number, number], [number, number], [number, number], [number, number]] = [
   [CONUS_BOUNDS.west, CONUS_BOUNDS.north],
@@ -70,6 +70,12 @@ const COMPROMISED_CLUSTERS = "compromised-clusters";
 const COMPROMISED_CLUSTER_SINGLE = "compromised-cluster-single";
 const COMPROMISED_CLUSTER_BADGE = "compromised-cluster-badge"; // no "label" in the id: occlusion pass moves *label* symbols
 const LIFELINE_ICONS = "lifeline-icons";
+const SELECTED_ASSET_SOURCE = "selected-asset-geojson";
+const SELECTED_ASSET_RING = "selected-asset-ring";
+/** Clickable asset layers (cursor: pointer, click → select). Clusters zoom in instead. */
+const SELECTABLE_LAYERS = ["compromised-cluster-single", "compromised-assets-halo", "lifeline-icons"];
+const CLUSTER_FLY_ZOOM = 13.2;
+const FOCUS_ZOOM = 14.5;
 /** Local overlays (arterials, assets, breaches) only from borough zoom; CONUS / regional views stay weather-only. */
 const LOCAL_MINZOOM = 9.5;
 /** Street zoom: clusters give way to individual critical lifelines. */
@@ -109,6 +115,7 @@ const OVERLAY_ABOVE_BUILDINGS = [
   COMPROMISED_CLUSTER_BADGE,
   COMPROMISED_ASSETS_HALO, // street-zoom lifelines / all assets
   LIFELINE_ICONS,
+  SELECTED_ASSET_RING, // selection highlight sits above every asset mark
   deckGroup(OVERLAY_TOP_ANCHOR), // dispatch routes + 311 reports (deck)
   OVERLAY_TOP_ANCHOR,
 ];
@@ -905,6 +912,10 @@ export interface MapCanvasProps {
   forceLayer?: MapLayerId | null;
   dispatchRoutes?: DispatchRouteOverlay[] | null;
   selectedAssetId?: string | null;
+  /** Map click on an asset / breach pulse (null never sent from the map: Esc / × clear it). */
+  onSelectAsset?: (id: string) => void;
+  /** Fly-to request (Triage click, Inspect 3D): a new nonce triggers one flyTo to that asset. */
+  focusRequest?: { id: string; nonce: number; zoom?: number; pitch?: number } | null;
   /** Committed + fully rendered Icechunk snapshot whose 37 frames are pre-loaded (Live only). */
   snapshotId?: string | null;
   /** Frames in the serving live snapshot (19 interactive / 37 full). */
@@ -924,13 +935,16 @@ export function MapCanvas({
   onViewMode,
   forceLayer,
   dispatchRoutes,
-  selectedAssetId: _selectedAssetId,
+  selectedAssetId = null,
+  onSelectAsset,
+  focusRequest = null,
   snapshotId = null,
   onPreload,
   liveSteps,
   weatherSlot,
 }: MapCanvasProps) {
-  void _selectedAssetId;
+  const onSelectRef = useRef(onSelectAsset);
+  onSelectRef.current = onSelectAsset;
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const overlayRef = useRef<MapboxOverlay | null>(null);
@@ -972,18 +986,7 @@ export function MapCanvas({
   }, [scene?.reports_311?.features, scene?.live_status?.storm_start_iso, eventMode, stepMinutes]);
   const dryClear = Boolean(scene?.live_status?.dry_clear);
 
-  const topBreaches = useMemo(() => {
-    return assets
-      .filter((a) => {
-        const t = (a.type || "").toLowerCase();
-        return t === "subway" || t === "hospital" || t === "substation";
-      })
-      .map((a) => ({ a, d: hourVal(a.depth_hourly ?? a.hourly_depth_m, currentHour) }))
-      .filter((row) => row.d >= ASSET_THRESHOLD_M && row.a.lon != null && row.a.lat != null)
-      .sort((x, y) => y.d - x.d)
-      .slice(0, TOP_BREACHES)
-      .map((row) => row.a);
-  }, [assets, currentHour]);
+  const topBreaches = useMemo(() => computeTopBreaches(assets, currentHour).map((row) => row.a), [assets, currentHour]);
 
   const sceneMode = String(scene?.live_status?.mode || scene?.meta?.mode || scene?.config?.event_id || eventMode);
   const isLive = eventMode === "live" || sceneMode === "live" || String(scene?.config?.operational_mode || "") === "live";
@@ -1746,6 +1749,11 @@ export function MapCanvas({
         const el = document.createElement("div");
         el.className = "breach-pulse";
         el.dataset.assetId = id;
+        el.setAttribute("role", "button");
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation(); // not a map click
+          onSelectRef.current?.(id);
+        });
         m = new maplibregl.Marker({ element: el, pitchAlignment: "map" })
           .setLngLat([Number(a.lon), Number(a.lat)]) // ClassifiedAsset lon/lat → MapLibre [lng, lat]
           .addTo(map!);
@@ -1754,8 +1762,115 @@ export function MapCanvas({
       const el = m.getElement();
       if (el.style.getPropertyValue("--breach-color") !== color) el.style.setProperty("--breach-color", color);
       el.title = `${a.name || a.id} · ${d.toFixed(2)} m`;
+      el.classList.toggle("is-selected", id === selectedAssetId);
     }
-  }, [topBreaches, frameIdx, dryClear]);
+  }, [topBreaches, frameIdx, dryClear, selectedAssetId]);
+
+  // Selection highlight ring (MapLibre layer above every asset mark; updated in place).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const a = selectedAssetId ? assets.find((x) => x.id === selectedAssetId) : undefined;
+    const fc = {
+      type: "FeatureCollection" as const,
+      features:
+        a && a.lon != null && a.lat != null
+          ? [
+              {
+                type: "Feature" as const,
+                geometry: { type: "Point" as const, coordinates: [Number(a.lon), Number(a.lat)] },
+                properties: { id: a.id },
+              },
+            ]
+          : [],
+    };
+    let cancelled = false;
+    void waitForStyle(map)
+      .then(() => {
+        if (cancelled) return;
+        try {
+          const src = map.getSource(SELECTED_ASSET_SOURCE) as maplibregl.GeoJSONSource | undefined;
+          if (src) src.setData(fc);
+          else map.addSource(SELECTED_ASSET_SOURCE, { type: "geojson", data: fc });
+          if (!map.getLayer(SELECTED_ASSET_RING)) {
+            map.addLayer({
+              id: SELECTED_ASSET_RING,
+              type: "circle",
+              source: SELECTED_ASSET_SOURCE,
+              minzoom: LOCAL_MINZOOM,
+              paint: {
+                "circle-radius": ["interpolate", ["linear"], ["zoom"], LOCAL_MINZOOM, 11, 15, 19],
+                "circle-color": "rgba(0,0,0,0)",
+                "circle-stroke-color": "#f8fafc",
+                "circle-stroke-width": 3,
+                "circle-stroke-opacity": 0.95,
+              },
+            });
+            raiseOverlaysAboveWeather(map);
+          }
+        } catch (e) {
+          console.warn("selected-asset ring:", e);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAssetId, assets]);
+
+  // Clicks: assets select; zoom 9.5–12.5 cluster badges fly in to CLUSTER_FLY_ZOOM so their lifelines expand.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const onAsset = (e: maplibregl.MapLayerMouseEvent) => {
+      const id = e.features?.[0]?.properties?.id;
+      if (id != null) onSelectRef.current?.(String(id));
+    };
+    const onCluster = (e: maplibregl.MapLayerMouseEvent) => {
+      const f = e.features?.[0];
+      if (!f || f.geometry.type !== "Point") return;
+      const [lng, lat] = f.geometry.coordinates as [number, number];
+      map.flyTo({ center: [lng, lat], zoom: Math.max(CLUSTER_FLY_ZOOM, map.getZoom()), duration: 900, essential: true });
+    };
+    const pointer = () => {
+      map.getCanvas().style.cursor = "pointer";
+    };
+    const unpointer = () => {
+      map.getCanvas().style.cursor = "";
+    };
+    const clusterLayers = [COMPROMISED_CLUSTERS, COMPROMISED_CLUSTER_BADGE];
+    for (const id of SELECTABLE_LAYERS) map.on("click", id, onAsset);
+    for (const id of clusterLayers) map.on("click", id, onCluster);
+    for (const id of [...SELECTABLE_LAYERS, ...clusterLayers]) {
+      map.on("mouseenter", id, pointer);
+      map.on("mouseleave", id, unpointer);
+    }
+    return () => {
+      for (const id of SELECTABLE_LAYERS) map.off("click", id, onAsset);
+      for (const id of clusterLayers) map.off("click", id, onCluster);
+      for (const id of [...SELECTABLE_LAYERS, ...clusterLayers]) {
+        map.off("mouseenter", id, pointer);
+        map.off("mouseleave", id, unpointer);
+      }
+    };
+  }, []);
+
+  // Fly-to requests (Triage row click / Inspect 3D Block): one flyTo per nonce.
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusRequest) return;
+    const a = assetsRef.current.find((x) => x.id === focusRequest.id);
+    if (!a || a.lon == null || a.lat == null) return;
+    map.flyTo({
+      center: [Number(a.lon), Number(a.lat)],
+      zoom: focusRequest.zoom ?? FOCUS_ZOOM,
+      ...(focusRequest.pitch != null ? { pitch: focusRequest.pitch } : {}),
+      duration: 1400,
+      essential: true,
+    });
+  }, [focusRequest?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(
     () => () => {
       for (const m of breachMarkersRef.current.values()) m.remove();

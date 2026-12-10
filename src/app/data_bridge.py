@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import json
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -187,8 +188,26 @@ def _sfincs_map_candidates(root: Path) -> list[Path]:
     ]
 
 
+# netCDF4 / HDF5 is not thread-safe. FastAPI runs sync endpoints in a worker-thread pool, and concurrent
+# /api/scene + /api/validation/ensemble cache misses (e.g. clicking P10/P90 + Sewer % + Validate quickly) opened and
+# closed the same sfincs_map.nc from several threads at once → SIGSEGV (exit 139) took the whole Uvicorn process
+# down ("Failed to fetch"). Every netCDF read on the request path goes through this lock.
+NETCDF_IO_LOCK = threading.RLock()
+_HOURLY_SCALES_CACHE: dict[tuple[Any, ...], list[float] | None] = {}
+
+
 def _hourly_scales_from_sfincs_map(root: Path, n_hours: int = 25) -> list[float] | None:
-    """Normalize peak water-level evolution from real ``h(time)`` to 0..n_hours."""
+    """Normalize peak water-level evolution from real ``h(time)`` to 0..n_hours (cached per file mtime)."""
+    files = tuple((str(p), p.stat().st_mtime_ns) for p in _sfincs_map_candidates(root) if p.exists())
+    key = (files, int(n_hours))
+    with NETCDF_IO_LOCK:
+        if key not in _HOURLY_SCALES_CACHE:
+            _HOURLY_SCALES_CACHE[key] = _hourly_scales_from_sfincs_map_uncached(root, n_hours)
+        cached = _HOURLY_SCALES_CACHE[key]
+    return list(cached) if cached is not None else None
+
+
+def _hourly_scales_from_sfincs_map_uncached(root: Path, n_hours: int = 25) -> list[float] | None:
     try:
         import xarray as xr
     except Exception:

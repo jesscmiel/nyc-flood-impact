@@ -22,8 +22,36 @@ import type {
 } from "./types";
 
 /** Content-Type-safe fetch: never opaque-crash on HTML / Streamlit responses. */
+/** Network-level failure ("Failed to fetch": server restarting / connection dropped) — not an HTTP error. */
+function isNetworkError(e: unknown): boolean {
+  return e instanceof TypeError || (e instanceof Error && /failed to fetch|networkerror|load failed/i.test(e.message));
+}
+
+/** Idempotent requests retry twice (0.8 s, 2 s backoff) on network errors; POSTs never auto-retry. */
+async function fetchWithRetry(input: string, init?: RequestInit): Promise<Response> {
+  const method = (init?.method || "GET").toUpperCase();
+  const attempts = method === "GET" || method === "HEAD" ? 3 : 1;
+  let last: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fetch(input, init);
+    } catch (e) {
+      last = e;
+      if (!isNetworkError(e) || init?.signal?.aborted || i === attempts - 1) break;
+      await new Promise((r) => window.setTimeout(r, i === 0 ? 800 : 2000));
+    }
+  }
+  if (isNetworkError(last)) {
+    throw new Error(
+      `Flood desk server unreachable (${input.split("?")[0]}) after ${attempts} attempt${attempts > 1 ? "s" : ""} — ` +
+        "the backend may be restarting; retry in a few seconds.",
+    );
+  }
+  throw last;
+}
+
 export async function apiFetch<T>(input: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(input, init);
+  const res = await fetchWithRetry(input, init);
   const contentType = res.headers.get("content-type") || "";
   const text = await res.text();
   const preview = text.slice(0, 240).replace(/\s+/g, " ").trim();
@@ -67,6 +95,7 @@ function sceneParams(q: SceneQuery): string {
     hour: String(q.hour),
     mode: q.mode || (q.event_id === "live" ? "live" : "historical"),
   });
+  if (q.snapshot) p.set("snapshot", q.snapshot);
   return p.toString();
 }
 
@@ -79,7 +108,16 @@ export interface NowcastStatus {
   state?: "idle" | "fetching_obs" | "running_dit" | "committing_icechunk" | "rendering_frames" | "ready" | string;
   progress_pct?: number;
   snapshot_id?: string | null;
-  observation_window?: { t_minus_10m_utc?: string | null; t0_utc?: string | null };
+  observation_window?: {
+    t_minus_10m_utc?: string | null;
+    t0_utc?: string | null;
+    requested_at_utc?: string | null;
+    fetched_at_utc?: string | null;
+    /** Age of the newest complete GOES-19/MRMS scan when it was fetched (NOAA upstream latency). */
+    upstream_latency_min?: number | null;
+    fetch_s?: number | null;
+    probes?: { t0_utc: string; ok: boolean; reason?: string }[];
+  };
   t_minus_10m_utc?: string | null;
   t0_utc?: string | null;
   steps_ready?: number;

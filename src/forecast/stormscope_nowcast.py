@@ -1234,6 +1234,7 @@ def render_snapshot_frames(payload: dict[str, Any], snapshot_id: str) -> dict[st
         "bounds": bounds_by_layer,
         "t_minus_10m_utc": obs.get("t_minus_10m_utc"),
         "t0_utc": obs.get("t0_utc") or payload.get("valid_time_utc"),
+        "observation_window": {k: v for k, v in obs.items() if k != "goes_qc" and k != "mrms_qc"},
         "engine": payload.get("engine"),
         "inference": payload.get("inference"),
         "peak_radar_dbz": payload.get("peak_radar_dbz"),
@@ -1309,7 +1310,8 @@ def adopt_latest_disk_snapshot() -> str | None:
                     "inference": inference,
                     "t0_utc": m.get("t0_utc"),
                     "t_minus_10m_utc": m.get("t_minus_10m_utc"),
-                    "observation_window": {"t0_utc": m.get("t0_utc"), "t_minus_10m_utc": m.get("t_minus_10m_utc")},
+                    "observation_window": m.get("observation_window")
+                    or {"t0_utc": m.get("t0_utc"), "t_minus_10m_utc": m.get("t_minus_10m_utc")},
                 }
             )
         logger.info("adopted on-disk nowcast snapshot %s (%s)", d.name, engine[:60])
@@ -1326,7 +1328,8 @@ def nowcast_status_dict() -> dict[str, Any]:
     obs = pipe.get("observation_window") if pipe.get("running") and pipe.get("observation_window") else None
     if obs is None and isinstance(payload, dict):
         obs = payload.get("observation_window") or {}
-    obs = obs or {}
+    # adopted on-disk snapshot (after a restart, before any payload is loaded) carries its own window
+    obs = obs or pipe.get("observation_window") or {}
     n_serv = int(pipe.get("n_steps") or N_STEPS)
     lead_serv = list(pipe.get("lead_minutes") or LEAD_MINUTES[:n_serv])
     steps_ready = n_serv if serving else int(pipe.get("steps_ready") or 0)
@@ -1421,6 +1424,51 @@ def request_nowcast_reload() -> dict[str, Any]:
 
             threading.Thread(target=_job, name="stormscope-reload", daemon=True).start()
     return nowcast_status_dict()
+
+
+class ScanIncomplete(RuntimeError):
+    """A GOES/MRMS slot exists but is not complete yet (missing scan lines / partial upload)."""
+
+
+def probe_latest_complete_scan(
+    fetch_pair: Any,
+    *,
+    now: datetime | None = None,
+    max_back_min: int = 30,
+) -> tuple[datetime, Any, dict[str, Any]]:
+    """Newest COMPLETE 10-minute GOES-19 + MRMS slot relative to the wall clock.
+
+    ``fetch_pair(t0)`` downloads both conditioning windows for ``t0`` and raises when the slot is not
+    on NOAA's buckets yet or fails QC. Probing walks back from the current 10-minute slot, so t=0 is
+    always the latest available observation — never a cached window or a fixed default.
+    """
+    explicit_clock = now is not None  # tests pin the clock; production reads it
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(second=0, microsecond=0)
+    slot = now.replace(minute=(now.minute // 10) * 10)
+    probes: list[dict[str, Any]] = []
+    for back in range(0, max_back_min + 1, 10):
+        cand = slot - timedelta(minutes=back)
+        try:
+            data = fetch_pair(cand)
+        except Exception as exc:  # not uploaded yet / partial scan → previous slot
+            probes.append({"t0_utc": cand.isoformat(), "ok": False, "reason": f"{type(exc).__name__}: {exc}"[:160]})
+            continue
+        probes.append({"t0_utc": cand.isoformat(), "ok": True})
+        fetched_at = now if explicit_clock else datetime.now(timezone.utc)
+        obs_window = {
+            "t_minus_10m_utc": (cand - timedelta(minutes=10)).isoformat(),
+            "t0_utc": cand.isoformat(),
+            "valid_time_utc": cand.isoformat(),
+            "window_minutes": list(OBS_WINDOW_MINUTES),
+            "requested_at_utc": now.isoformat(),
+            "fetched_at_utc": fetched_at.replace(microsecond=0).isoformat(),
+            # NOAA upstream latency: age of the newest complete scan when it was fetched
+            "upstream_latency_min": round(max(0.0, (fetched_at - cand).total_seconds()) / 60.0, 1),
+            "probes": probes,
+            "source": "goes19_abi13c+mrms (newest complete scan)",
+        }
+        return cand, data, obs_window
+    raise RuntimeError(f"No complete GOES-19/MRMS scan in the last {max_back_min} min (wall clock {now.isoformat()}): {probes}")
 
 
 class StormScopeInferenceError(RuntimeError):
@@ -1841,31 +1889,29 @@ def _try_earth2_dit_rollout(grid_n: int = 96) -> dict[str, Any]:
         load_s = time.perf_counter() - t_load0
         t_fetch0 = time.perf_counter()
 
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-        valid = now.replace(minute=(now.minute // 10) * 10) - timedelta(minutes=10)  # complete-scan lag
-        obs_window = {
-            "t_minus_10m_utc": (valid - timedelta(minutes=10)).isoformat(),
-            "t0_utc": valid.isoformat(),
-            "valid_time_utc": valid.isoformat(),
-            "window_minutes": list(OBS_WINDOW_MINUTES),
-        }
-        start_date = [np.datetime64(valid.replace(tzinfo=None))]
-
-        # ── Real coast-to-coast observations, fetched ONCE and shared by every tile ──
+        # ── Latest COMPLETE GOES-19 + MRMS scan relative to the wall clock (never a cached window) ──
+        # Probe newest-first: the in-progress 10-min slot, then up to 30 min back. The first slot whose GOES
+        # t−10m/t0 pair passes the scan-line QC *and* whose MRMS frames download becomes t=0.
         goes_lat, goes_lon = GOES.grid(satellite="goes19", scan_mode="C")
         in_coords = goes_base.input_coords()
-        x, x_coords = fetch_data(
-            GOES(satellite="goes19", scan_mode="C", verbose=False), time=start_date,
-            variable=np.array(in_coords["variable"]), lead_time=in_coords["lead_time"], device=device,
-        )
-        goes_qc = _observation_window_complete(x, name="StormScopeGOES")
-        if not goes_qc.get("ok"):
-            raise RuntimeError(f"GOES observation window incomplete ({obs_window['t_minus_10m_utc']}→{obs_window['t0_utc']}): {goes_qc}")
         mrms_in = mrms_base.input_coords()
         radar_vars = np.array([v for v in mrms_base.variables if v not in set(getattr(mrms_base, "glm_variables", []))])
-        x_radar, radar_coords = fetch_data(
-            MRMS(verbose=False), time=start_date, variable=radar_vars, lead_time=mrms_in["lead_time"], device=device,
-        )
+        def _fetch_pair(cand: datetime) -> tuple[Any, ...]:
+            start_date = [np.datetime64(cand.replace(tzinfo=None))]
+            gx, gcoords = fetch_data(
+                GOES(satellite="goes19", scan_mode="C", verbose=False), time=start_date,
+                variable=np.array(in_coords["variable"]), lead_time=in_coords["lead_time"], device=device,
+            )
+            qc = _observation_window_complete(gx, name="StormScopeGOES")
+            if not qc.get("ok"):
+                raise ScanIncomplete(f"GOES incomplete: {qc.get('error') or qc}")
+            rx, rcoords = fetch_data(
+                MRMS(verbose=False), time=start_date, variable=radar_vars, lead_time=mrms_in["lead_time"], device=device,
+            )
+            return gx, gcoords, rx, rcoords, qc
+
+        valid, (x, x_coords, x_radar, radar_coords, goes_qc), obs_window = probe_latest_complete_scan(_fetch_pair)
+        obs_window["fetch_s"] = round(time.perf_counter() - t_fetch0, 2)
         if x.dim() == 5:
             x = x.unsqueeze(0)
             x_coords["batch"] = np.arange(1)
@@ -2315,7 +2361,8 @@ def _payload_from_disk_snapshot() -> dict[str, Any] | None:
         "inference": pipe.get("inference"),
         "valid_time_utc": man.get("t0_utc"),
         "obs_window_minutes": list(OBS_WINDOW_MINUTES),
-        "observation_window": {"t0_utc": man.get("t0_utc"), "t_minus_10m_utc": man.get("t_minus_10m_utc")},
+        "observation_window": man.get("observation_window")
+        or {"t0_utc": man.get("t0_utc"), "t_minus_10m_utc": man.get("t_minus_10m_utc")},
         "generated_at": time.time(),
         "cached": True,
         "snapshot_id": sid,

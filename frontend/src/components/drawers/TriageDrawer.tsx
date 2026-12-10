@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import type { ClassifiedAsset, SceneData } from "@/lib/types";
+import { depthAt, fmtUsd, lifelineCategory, topBreaches } from "@/lib/assets";
 
 export interface TriageDrawerProps {
   scene: SceneData | null;
@@ -12,14 +13,7 @@ export interface TriageDrawerProps {
 
 type TriageFilter = "breaches" | "311";
 
-function hourDepth(a: ClassifiedAsset, hour: number): number {
-  const arr = a.depth_hourly ?? a.hourly_depth_m;
-  if (arr?.length) {
-    const i = Math.max(0, Math.min(arr.length - 1, hour));
-    return Number(arr[i] ?? 0) || 0;
-  }
-  return Number(a.peak_depth_m ?? a.depth_m ?? 0) || 0;
-}
+const SECTOR_ORDER = ["buildings", "lifelines_transit", "arterial_roads"] as const;
 
 export function TriageDrawer({
   scene,
@@ -33,15 +27,21 @@ export function TriageDrawer({
   const kpis = scene?.kpis ?? {};
   const reports311 = scene?.reports_311?.features ?? [];
 
-  const critical = assets
-    .filter((a) => {
-      const t = (a.type || "").toLowerCase();
-      return t === "subway" || t === "hospital" || t === "substation";
-    })
-    .map((a) => ({ a, d: hourDepth(a, currentHour) }))
-    .filter((row) => row.d >= 0.15)
-    .sort((x, y) => y.d - x.d)
-    .slice(0, 8);
+  const critical: { a: ClassifiedAsset; d: number; rank: number | null }[] = topBreaches(assets, currentHour).map(
+    (row, i) => ({ ...row, rank: i + 1 }),
+  );
+  // An asset picked on the map that is not in the Top 8 is pinned above the list so it is always visible.
+  if (selectedAssetId && !critical.some((r) => r.a.id === selectedAssetId)) {
+    const sel = assets.find((a) => a.id === selectedAssetId);
+    if (sel) critical.unshift({ a: sel, d: depthAt(sel, currentHour), rank: null });
+  }
+  const loss = scene?.loss;
+  const listRef = useRef<HTMLTableSectionElement>(null);
+  useEffect(() => {
+    if (!selectedAssetId) return;
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(selectedAssetId)}"]`);
+    row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [selectedAssetId, filter]);
 
   const feed311 = useMemo(
     () =>
@@ -72,6 +72,58 @@ export function TriageDrawer({
               </div>
             ))}
         </div>
+        {loss?.sectors ? (
+          <section className="mb-3 rounded border border-desk-border bg-slate-900/60 p-2 font-mono" data-testid="loss-breakdown">
+            <div className="flex items-baseline justify-between">
+              <p className="text-[10px] uppercase tracking-wider text-slate-500">Estimated loss at forecast peak</p>
+              <p className="text-sm text-slate-50" data-testid="loss-total">
+                {fmtUsd((loss.total_musd ?? 0) * 1e6)}
+              </p>
+            </div>
+            <table className="mt-1 w-full text-[11px]">
+              <tbody>
+                {SECTOR_ORDER.map((k) => {
+                  const sct = loss.sectors?.[k];
+                  if (!sct) return null;
+                  const adj = loss.bias_adjusted?.sectors?.[k];
+                  const share = loss.total_musd ? sct.musd / loss.total_musd : 0;
+                  return (
+                    <tr key={k} className="border-t border-slate-800/80">
+                      <td className="py-1 pr-2 text-slate-300">
+                        {sct.label}
+                        <div className="mt-0.5 h-1 rounded bg-slate-800">
+                          <div className="h-1 rounded bg-slate-400" style={{ width: `${Math.round(share * 100)}%` }} />
+                        </div>
+                      </td>
+                      <td className="py-1 pr-2 text-right text-slate-50">{fmtUsd(sct.musd * 1e6)}</td>
+                      <td className="py-1 text-right text-[10px] text-slate-500">
+                        {sct.n_damaged}/{sct.n_assets}
+                        {adj ? <div title="Validate depth bias removed">adj {fmtUsd(adj.musd * 1e6)}</div> : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {loss.bias_adjusted ? (
+              <p className="mt-1 text-[10px] text-slate-400">
+                Bias-adjusted total {fmtUsd(loss.bias_adjusted.total_musd * 1e6)} (−{loss.bias_adjusted.depth_bias_m.toFixed(2)} m{" "}
+                {loss.bias_source ? `· ${loss.bias_source}` : ""})
+              </p>
+            ) : null}
+            <details className="mt-1 text-[10px] text-slate-500">
+              <summary className="cursor-pointer">Method & assumptions</summary>
+              <p className="mt-1">{loss.method}</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                {(loss.basis ?? []).map((b) => (
+                  <li key={b}>{b}</li>
+                ))}
+              </ul>
+            </details>
+          </section>
+        ) : loss?.error ? (
+          <p className="mb-3 text-[10px] text-red-300">Loss model error: {loss.error}</p>
+        ) : null}
         <div className="mb-2 flex gap-1">
           <button
             type="button"
@@ -100,28 +152,45 @@ export function TriageDrawer({
                 <tr className="border-b border-desk-border text-left text-slate-500">
                   <th className="py-1 pr-2">Asset</th>
                   <th className="py-1 pr-2">Depth</th>
-                  <th className="py-1">Type</th>
+                  <th className="py-1 pr-2">Type</th>
+                  <th className="py-1 text-right">Damage</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={listRef}>
                 {critical.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="py-3 text-slate-500">
+                    <td colSpan={4} className="py-3 text-slate-500">
                       No critical breaches above threshold.
                     </td>
                   </tr>
                 ) : (
-                  critical.map(({ a, d }) => (
+                  critical.map(({ a, d, rank }) => (
                     <tr
                       key={a.id}
-                      className={`cursor-pointer border-b border-slate-800/80 ${
-                        selectedAssetId === a.id ? "bg-cyan-500/10" : "hover:bg-slate-900/50"
+                      data-asset-id={a.id}
+                      data-testid="triage-row"
+                      aria-selected={selectedAssetId === a.id}
+                      tabIndex={0}
+                      className={`cursor-pointer border-b border-slate-800/80 outline-none focus-visible:ring-1 focus-visible:ring-cyan-400 ${
+                        selectedAssetId === a.id
+                          ? "bg-cyan-500/15 shadow-[inset_3px_0_0_#f8fafc]"
+                          : "hover:bg-slate-900/50"
                       }`}
-                      onClick={() => onSelectAsset?.(selectedAssetId === a.id ? null : a.id)}
+                      onClick={() => onSelectAsset?.(a.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectAsset?.(a.id);
+                        }
+                      }}
                     >
-                      <td className="py-1 pr-2 text-slate-200">{a.name}</td>
+                      <td className="py-1 pr-2 text-slate-200">
+                        <span className="mr-1 text-[10px] text-slate-500">{rank != null ? `#${rank}` : "sel"}</span>
+                        {a.name}
+                      </td>
                       <td className="py-1 pr-2 text-cyan-300">{d.toFixed(2)} m</td>
-                      <td className="py-1 text-amber-200/90">{a.type ?? "—"}</td>
+                      <td className="py-1 pr-2 text-amber-200/90">{lifelineCategory(a)}</td>
+                      <td className="py-1 text-right text-slate-300">{a.damage_usd != null ? fmtUsd(a.damage_usd) : "—"}</td>
                     </tr>
                   ))
                 )}

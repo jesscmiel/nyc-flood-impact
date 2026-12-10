@@ -140,8 +140,13 @@ export function TopBar({
         </div>
       ) : null}
 
-      {historical ? (
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+      {/* Assimilate live = today's NOAA/FloodNet/Cosmos observations → only meaningful in Live (never the 2021 replay). */}
+      {historical ? null : (
+        <label
+          className="flex cursor-pointer items-center gap-2 text-xs text-slate-300"
+          data-testid="assimilate-live"
+          title="Nudge the live nowcast with current NOAA CO-OPS tides, FloodNet sensors and Cosmos DOT-camera depths"
+        >
           <input
             type="checkbox"
             className="accent-cyan-500"
@@ -150,7 +155,8 @@ export function TopBar({
           />
           Assimilate live
         </label>
-      ) : (
+      )}
+      {historical ? null : (
         <button
           type="button"
           className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/60 bg-gradient-to-r from-cyan-500 to-emerald-500 px-3 py-1.5 font-mono text-[11px] font-semibold text-slate-950 shadow-[0_0_18px_rgba(34,211,238,0.35)] disabled:cursor-wait disabled:opacity-70"

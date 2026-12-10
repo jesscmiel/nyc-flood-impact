@@ -724,7 +724,15 @@ def build_live_stormscope_scene(
     """Full cockpit scene for ``mode=live`` (60s cache)."""
     global _LIVE_SCENE_CACHE
     now = time.time()
-    cache_key = f"{sewer_clogging}:{scenario}:{quantile}"
+    try:
+        from forecast.stormscope_nowcast import _LOCK as _SS_LOCK, _PIPELINE as _SS_PIPELINE
+
+        with _SS_LOCK:
+            serving = str(_SS_PIPELINE.get("snapshot_id") or "")
+    except Exception:
+        serving = ""
+    # keyed by the serving snapshot: a freshly committed Update Live Forecast never reuses the old t=0
+    cache_key = f"{sewer_clogging}:{scenario}:{quantile}:{serving}"
     cached = _LIVE_SCENE_CACHE.get("payload")
     if (
         not force_refresh

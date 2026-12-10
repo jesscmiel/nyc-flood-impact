@@ -68,7 +68,12 @@ body,
 .breach-pulse {
   width: 14px;
   height: 14px;
-  pointer-events: none;
+  cursor: pointer; /* click → select asset + Asset Inspector */
+}
+/* Selected breach: steady white ring on top of the pulse */
+.breach-pulse.is-selected {
+  border-radius: 9999px;
+  box-shadow: 0 0 0 3px #f8fafc, 0 0 0 5px #090d16;
 }
 .breach-pulse::before,
 .breach-pulse::after {

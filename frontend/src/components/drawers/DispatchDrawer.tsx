@@ -100,7 +100,7 @@ export function DispatchDrawer({
       </div>
       <div className="space-y-3 overflow-y-auto p-3 text-xs">
         <p className="text-slate-400">
-          T+{hour}h · cuOpt routes on the SFINCS depth field. Safe depth {limit}.
+          T+{Math.floor(hour / 6)}h{hour % 6 ? ` ${(hour % 6) * 10}m` : ""} · cuOpt routes on the SFINCS depth field. Safe depth {limit}.
         </p>
         <div className="desk-seg w-full flex-col">
           {VEHICLES.map((v) => (
