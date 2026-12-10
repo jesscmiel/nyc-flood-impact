@@ -153,10 +153,19 @@ export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
           disabled={loading}
         >
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          Download &amp; Analyze Video
+          Analyze with Cosmos-Reason2-2B
         </button>
 
         {banner ? <p className={`rounded border p-2 font-mono text-[11px] ${bannerTone}`}>{banner}</p> : null}
+        {result?.inference ? (
+          <p className="rounded border border-emerald-500/30 bg-slate-900/70 p-2 font-mono text-[10px] text-emerald-200">
+            REAL {result.inference.model_id} · {result.inference.device} {result.inference.dtype} · load{" "}
+            {result.inference.load_ms?.toFixed(0)} ms · inference {result.inference.infer_ms?.toFixed(0)} ms (
+            {result.inference.ms_per_frame?.toFixed(0)} ms/frame × {result.inference.n_frames}) · peak{" "}
+            {result.inference.vram_peak_mib?.toFixed(0)} MiB · VRAM released{" "}
+            {result.inference.vram_release?.freed_mib?.toFixed(0) ?? 0} MiB
+          </p>
+        ) : null}
         {error ? (
           <p className="rounded border border-red-500/40 bg-red-950/40 p-2 text-red-200">{error}</p>
         ) : null}

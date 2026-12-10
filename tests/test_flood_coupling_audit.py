@@ -431,7 +431,9 @@ def test_live_cockpit_arterials_scale_with_rain_and_sewer(monkeypatch) -> None:
 
 
 # ───────────────────────────── Cosmos response over the Ida timeline ─────────────────────────────
-def test_cosmos_camera_depth_is_monotone_to_the_ida_peak() -> None:
+def test_offline_cosmos_preset_depth_is_monotone_to_the_ida_peak(monkeypatch) -> None:
+    """The env-gated OFFLINE preset model (not the real VLM) must still be storm-hour monotone."""
+    monkeypatch.setenv("COSMOS_ALLOW_DETERMINISTIC", "1")
     from vision.cosmos_transit_monitor import TRANSIT_CAMERAS, CosmosTransitAnalyzer
 
     an = CosmosTransitAnalyzer(prefer_live=False)
@@ -445,17 +447,21 @@ def test_cosmos_camera_depth_is_monotone_to_the_ida_peak() -> None:
 def test_cosmos_endpoint_maps_ten_minute_step_to_storm_hour(monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
+    import vision.cosmos_frames as F
+    import vision.cosmos_reason2_vlm as V
+    import vision.cosmos_transit_monitor as M
     from api.server import create_app
-    from vision.cosmos_transit_monitor import CosmosTransitAnalyzer
 
-    seen: list[int] = []
-
-    def fake(self, url, *, camera_id, hour, max_frames, model_id=None, **_k):
-        seen.append(int(hour))
-        return {"detections": [], "peak_depth_m": 0.0, "ingestion_status": None}
-
-    monkeypatch.setattr(CosmosTransitAnalyzer, "ingest_and_analyze_video", fake)
+    seen: list[tuple[int, str]] = []
+    frame = M.VideoFramePacket(index=0, timestamp_s=0.0, timestamp_label="00:00", rgb=np.zeros((32, 32, 3), np.uint8))
+    monkeypatch.setattr(
+        F, "acquire_frames",
+        lambda **k: {"frames": [frame], "source_type": "archived_ida_footage", "source_label": "t", "source_ref": "t", "acquire_ms": 0.0},
+    )
+    monkeypatch.setattr(V, "load_cosmos_reason2_2b", lambda **k: {})
+    monkeypatch.setattr(V, "release_cosmos_vram", lambda: {"released": True, "freed_mib": 0.0})
+    monkeypatch.setattr(M, "analyze_video_frames", lambda fr, *, camera_id, hour, **k: seen.append((int(hour), camera_id)) or [])
     c = TestClient(create_app())
     for step, hour in ((0, 0), (44, 7), (85, 14)):
         assert c.post("/api/cosmos/analyze", json={"step": step}).status_code == 200
-        assert seen[-1] == hour, (step, seen)
+        assert seen[-1][0] == hour, (step, seen)

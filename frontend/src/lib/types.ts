@@ -78,7 +78,17 @@ export interface SceneData {
   ensemble_hydrograph?: Record<string, unknown>;
   earth2_forcing?: Record<string, unknown>;
   validation_metrics?: Record<string, unknown>;
-  live_telemetry?: { assimilated?: boolean; rmse_badge?: string; error?: string; mode?: string };
+  live_telemetry?: {
+    assimilated?: boolean;
+    rmse_badge?: string;
+    error?: string;
+    mode?: string;
+    reason?: string;
+    n_obs?: number;
+    when_utc?: string;
+    applied_to_cells?: boolean;
+    sources?: Record<string, number>;
+  };
   live_status?: LiveStatus;
   building_footprints_3d?: BuildingFootprint3D[];
   sewer_clogging?: { blockage_pct: number; mean_delta_m?: number };
@@ -399,6 +409,21 @@ export interface CosmosAnalyzeResult {
   model_id?: string;
   model_badge?: string;
   model_label?: string;
+  inference?: {
+    real_model?: boolean;
+    model_id?: string;
+    device?: string;
+    dtype?: string;
+    load_ms?: number;
+    infer_ms?: number;
+    ms_per_frame?: number;
+    n_frames?: number;
+    source_type?: string;
+    source_label?: string;
+    vram_peak_mib?: number;
+    vram_release?: { released?: boolean; freed_mib?: number };
+    gpu_after_release?: { vram_used_mib?: number };
+  };
 }
 
 export interface CosmosDetection {
@@ -487,6 +512,15 @@ export interface RoutingOptimizeResult {
   routes: DispatchRoute[];
   gpu_error?: string | null;
   matrix_source?: string;
+  solver_telemetry?: {
+    solver_status?: string;
+    gpu_total_ms?: number;
+    cost_matrix_ms?: number;
+    vrp_solve_ms?: number;
+    cuopt_version?: string;
+    gpu_before?: { name?: string; vram_used_mib?: number; util_pct?: number };
+    gpu_after?: { name?: string; vram_used_mib?: number; util_pct?: number };
+  };
 }
 
 export interface DispatchRouteOverlay {

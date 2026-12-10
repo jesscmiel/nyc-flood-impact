@@ -2837,6 +2837,9 @@ def _ida_nyc_target_series() -> list[float] | None:
     return None
 
 
+IDA_CUBE_VERSION = "mrms-qpe-v2+goes16-c13-v3"
+
+
 def build_ida_2021_conus_cube(*, n_steps: int = IDA_N_STEPS, target_nyc_mmhr_hourly: list[float] | None = None) -> dict[str, Any]:
     """Full-CONUS Ida (T0 = 2021-09-01 12Z) 3 km cube: real archived MRMS QPE structure + modeled sub-hourly cells, spiral
     filler, and cloud — NYC-box rain pinned to the scene's Earth-2 P50 series (see ``forecast.ida_radar``)."""
@@ -2863,10 +2866,20 @@ def build_ida_2021_conus_cube(*, n_steps: int = IDA_N_STEPS, target_nyc_mmhr_hou
         lons, lats, n_steps=n_steps, step_minutes=STEP_MINUTES, target_nyc_mmhr_hourly=target_nyc_mmhr_hourly,
         base_cloud=base_c, radar_dbz_min=RADAR_DBZ_MIN,
     )
+    # Cloud = REAL archived GOES-16 ABI-L2 CMIPC band-13 brightness temperature (noaa-goes16 S3), no modeled texture.
+    from forecast.goes_archive import load_ida_tb_cube
+
+    tb_cube, goes_steps = load_ida_tb_cube(lons, lats, n_steps)
+    cloud_real = np.stack([_tb_to_cloud_norm(tb_cube[i]) for i in range(n_steps)]).astype(np.float32)
+    cloud_real = np.where(cloud_real < 0.08, 0.0, cloud_real).astype(np.float32)
+    goes_coverage = float(np.isfinite(tb_cube[0]).mean())
+    del tb_cube
     return {
-        "engine": f"Ida_2021 3 km CONUS: archived MRMS QPE structure + modeled cells/cloud ({GEN_PNG_WIDTH}×{GEN_PNG_HEIGHT})",
+        "engine": f"Ida_2021 3 km CONUS: archived MRMS QPE structure + real GOES-16 C13 cloud ({GEN_PNG_WIDTH}×{GEN_PNG_HEIGHT})",
         "radar_dbz": fields["radar"],
-        "cloud_cover": fields["cloud"],
+        "cloud_cover": cloud_real,
+        "goes_scans": goes_steps,
+        "goes_coverage_frac": goes_coverage,
         "precip_mmhr": fields["precip"],
         "nyc_flood_depth": depth,
         "nyc_box_mean_mmhr": fields["nyc_box_mean_mmhr"].tolist(),
@@ -2881,7 +2894,7 @@ def build_ida_2021_conus_cube(*, n_steps: int = IDA_N_STEPS, target_nyc_mmhr_hou
         "observation_window": {
             "t0_utc": "2021-09-01T12:00:00+00:00",
             "t_minus_10m_utc": "2021-09-01T11:50:00+00:00",
-            "source": "ida_2021_mrms_qpe_archive+modeled_subhourly",
+            "source": "ida_2021_mrms_qpe_archive+modeled_subhourly_radar;goes16_abi_l2_cmipc_c13_cloud",
         },
     }
 
@@ -2897,7 +2910,7 @@ def ensure_ida_2021_icechunk(*, force: bool = False) -> str:
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             sid = str(meta.get("snapshot_id") or "")
-            if sid:
+            if sid and meta.get("radar_version") == IDA_CUBE_VERSION:
                 with _LOCK:
                     _STATE["ida_snapshot_id"] = sid
                 return sid
@@ -2915,7 +2928,8 @@ def ensure_ida_2021_icechunk(*, force: bool = False) -> str:
                     "n_steps": IDA_N_STEPS,
                     "grid": [GEN_PNG_HEIGHT, GEN_PNG_WIDTH],
                     "tile_retina_px": TILE_PX,
-                    "radar_version": "mrms-qpe-v2",
+                    "radar_version": IDA_CUBE_VERSION,
+                    "cloud_source": "noaa-goes16 ABI-L2-CMIPC C13 (real archived scans)",
                     "nyc_target_source": cube.get("nyc_target_source"),
                     "nyc_target_mmhr": cube.get("nyc_target_mmhr"),
                     "nyc_box_mean_mmhr": cube.get("nyc_box_mean_mmhr"),

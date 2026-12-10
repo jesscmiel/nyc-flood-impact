@@ -1,0 +1,13 @@
+{
+  "note": "Archived real Hurricane Ida (Sept 1-2, 2021) flood footage analysed locally. Clips are cached on disk; no external URL is hit at analyse time.",
+  "clips": [
+    {
+      "id": "cbs-ny-ida-retrospective",
+      "event": "ida_2021",
+      "path": "outputs/cache/cosmos_videos/yt_A5l3rW0hhBA.mp4",
+      "source_url": "https://www.youtube.com/watch?v=A5l3rW0hhBA",
+      "title": "Hurricane Ida flooded NYC 5 years ago (CBS New York retrospective: studio interview + archival Ida street footage)",
+      "geotagged": false
+    }
+  ]
+}

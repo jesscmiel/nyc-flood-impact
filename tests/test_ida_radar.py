@@ -3,6 +3,7 @@ benchmark flood depths untouched, no bullseye."""
 
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
@@ -91,22 +92,22 @@ def test_frames_are_temporally_coherent(sid, axes) -> None:
         assert float(np.corrcoef(a.ravel(), b.ravel())[0, 1]) > 0.85, "cells must advect smoothly, not flicker"
 
 
-def test_cloud_has_comma_dry_slot_and_fibrous_edge(sid, axes) -> None:
+def test_cloud_is_the_real_goes16_c13_scan_not_a_modeled_field(sid, axes) -> None:
+    """The served Ida cloud layer must equal the archived GOES-16 C13 scan for that step (no modeled texture)."""
+    from forecast import goes_archive as G
+
     lons, lats = axes
-    s = 85
-    cloud = N._read_snapshot_step(sid, "goes_ir", s)
-    Lon, Lat = np.meshgrid(lons, lats)
-    cx, cy = I.track_center(s / 6.0)
-    r, th = I._spiral_geometry(Lon, Lat, (cx, cy))
-
-    def sector(deg: float) -> float:
-        m = (r > 150) & (r < 600) & (I._angdiff(th, math.radians(deg)) < math.radians(25))
-        return float(cloud[m].mean())
-
-    assert sector(-105) < 0.8 * sector(120), "SW dry slot must be clearer than the NW comma head"
+    for s in (0, 44, 85, 144):
+        stored = N._read_snapshot_step(sid, "goes_ir", s)
+        man = json.loads((G.GOES_DIR / "manifest.json").read_text())["steps"][s]
+        f = G.GOES_DIR / man["file"]
+        expect = N._tb_to_cloud_norm(G.GeosCanvasMap(f, lons, lats).tb(f))
+        expect = np.where(expect < 0.08, 0.0, expect)
+        assert np.allclose(stored, expect, atol=1e-3), s
+    cloud = N._read_snapshot_step(sid, "goes_ir", 85)
     assert 0.0 <= float(cloud.min()) and float(cloud.max()) <= 1.0
     edge = (cloud > 0.08) & ~ndi.binary_erosion(cloud > 0.08, iterations=2)
-    assert float(edge.sum()) > 0.02 * float((cloud > 0.08).sum()), "ragged (fibrous) cloud edge expected, not smooth blobs"
+    assert float(edge.sum()) > 0.02 * float((cloud > 0.08).sum()), "real cloud edges are ragged, not smooth blobs"
 
 
 def test_flood_depth_raster_is_unchanged_by_the_radar_rewrite(sid, axes) -> None:
@@ -133,7 +134,7 @@ def test_historical_frame_endpoint_serves_crisp_pngs_with_cache_bust(sid) -> Non
 
     c = TestClient(create_app())
     for layer in ("mrms_radar", "goes_ir"):
-        r = c.get(f"/api/historical/ida_2021/conus/{layer}/85.png", params={"v": "mrms-qpe-v2"})
+        r = c.get(f"/api/historical/ida_2021/conus/{layer}/85.png", params={"v": "goes16-c13-v3"})
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         im = np.asarray(Image.open(io.BytesIO(r.content)).convert("RGBA"))
         assert im.shape[:2] == (N.FRAME_OUT_HEIGHT, N.FRAME_OUT_WIDTH)

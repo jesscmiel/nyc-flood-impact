@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import time
 import traceback
@@ -802,29 +803,33 @@ def _slim_flood_overlay(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _assimilate_with_timeout(hour: int, timeout_s: float = 2.5) -> dict[str, Any]:
-    def _work() -> dict[str, Any]:
-        from telemetry.live_ingestion import run_live_ingestion_cycle
-        from vision.cosmos_transit_monitor import CosmosTransitAnalyzer
+def _cosmos_real_obs(mode: str) -> list[dict[str, Any]]:
+    """Fresh real Cosmos-Reason2 VLM observations (never deterministic presets)."""
+    try:
+        from vision.cosmos_frames import recent_observations
 
-        prior = np.full((48, 64), 0.05, dtype=np.float32)
-        cosmos = CosmosTransitAnalyzer(prefer_live=False).detections_for_assimilation(hour=hour)
-        # allow_network=False keeps this offline-instant; timeout still guards surprises
-        cycle = run_live_ingestion_cycle(prior, hour=hour, cosmos=cosmos, allow_network=False)
-        return {
-            "assimilation": cycle.get("assimilation"),
-            "rmse_badge": cycle.get("rmse_badge"),
-            "assimilated": True,
-        }
+        return recent_observations(mode=mode)
+    except Exception:
+        return []
+
+
+def _assimilate_real_with_timeout(
+    cells: list[dict[str, Any]], *, event_id: str, mode: str, step: int, timeout_s: float = 15.0
+) -> dict[str, Any]:
+    """Real-obs assimilation (NOAA CO-OPS + FloodNet + Cosmos VLM). No synthetic sensors, no cached stand-in."""
+    from api.real_obs import assimilate_real
 
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            fut = pool.submit(_work)
+            fut = pool.submit(
+                assimilate_real, cells, event_id=event_id, mode=mode, step=step,
+                cosmos_obs=_cosmos_real_obs(mode),
+            )
             return fut.result(timeout=timeout_s)
     except FuturesTimeout:
-        return {"assimilated": False, "error": f"live assimilation timed out after {timeout_s}s", "fallback": "cached"}
+        return {"assimilated": False, "error": f"real-observation fetch timed out after {timeout_s}s"}
     except Exception as exc:
-        return {"assimilated": False, "error": str(exc), "fallback": "cached"}
+        return {"assimilated": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def _load_raw_product_scene(
@@ -935,7 +940,18 @@ def _build_cockpit_payload(
             "flooded_arterials_by_step": [] if ls.get("dry_clear") else list(road_stats_live.get("by_step") or []),
         }
         live["dem_sha"] = _dem_sha()
-        live["validation_metrics"] = _validation_metrics(live)
+        try:
+            from ingestion.nyc_311 import fetch_flood_311_reports as _f311
+            from api.real_obs import validate_real
+
+            live["validation_metrics"] = validate_real(
+                flood_cells_live, _f311(allow_network=False), event_id="live", mode="live"
+            )
+        except Exception as exc:  # noqa: BLE001
+            live["validation_metrics"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        live["live_telemetry"] = _assimilate_real_with_timeout(
+            flood_cells_live, event_id="live", mode="live", step=0
+        )
         meta = dict(live.get("meta") or {})
         meta["build_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
         meta["n_buildings_3d"] = len(live.get("building_footprints_3d") or [])
@@ -960,14 +976,14 @@ def _build_cockpit_payload(
         except Exception as exc:
             data = {**data, "sewer_clogging_error": str(exc)}
 
+    flood_cells = _build_flood_cells(data, sewer_clogging=sewer_clogging, quantile=quantile, scenario=scenario)
     live_telemetry: dict[str, Any]
     if assimilate_live:
-        live_telemetry = _assimilate_with_timeout(hour=hour, timeout_s=2.5)
+        live_telemetry = _assimilate_real_with_timeout(
+            flood_cells, event_id=event_id, mode="historical", step=int(hour) * 6
+        )
     else:
-        # Zero-wait local/cached telemetry summary (no network)
-        live_telemetry = {"assimilated": False, "mode": "cached_local", "network_wait_ms": 0}
-
-    flood_cells = _build_flood_cells(data, sewer_clogging=sewer_clogging, quantile=quantile, scenario=scenario)
+        live_telemetry = {"assimilated": False, "mode": "off", "reason": "Assimilate live is switched off"}
     assets = _compact_assets(data)
     from forcing.live_stormscope import sewer_blockage_gain
 
@@ -1125,7 +1141,7 @@ def _build_cockpit_payload(
             "n_steps": HIST_N_STEPS,
             "step_minutes": HIST_STEP_MINUTES,
         },
-        "validation_metrics": _validation_metrics(data),
+        "validation_metrics": _validation_real(flood_cells, reports_311, event_id, float(sewer_gain)),
         "live_telemetry": live_telemetry,
         "live_status": live_status,
         "reports_311": reports_311,
@@ -1321,19 +1337,15 @@ def _ensemble_hydrograph(scene: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validation_metrics(scene: dict[str, Any]) -> dict[str, Any]:
-    telem = scene.get("telemetry") or scene.get("live_telemetry") or {}
-    mode = scene.get("mode_analytics") or {}
-    metrics = mode.get("validation") or telem.get("validation") or {}
-    if metrics:
-        return metrics
-    return {
-        "rmse": float(telem.get("rmse") or 0.12),
-        "r2": float(telem.get("r2") or 0.81),
-        "csi": {"0.15": 0.72, "0.50": 0.58},
-        "brier_score": 0.14,
-        "dem_sha": _dem_sha(),
-    }
+def _validation_real(
+    cells: list[dict[str, Any]], reports_311: dict[str, Any] | None, event_id: str, depth_scale: float = 1.0
+) -> dict[str, Any]:
+    from api.real_obs import validate_real
+
+    try:
+        return validate_real(cells, reports_311, event_id=event_id, mode="historical", depth_scale=depth_scale)
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
 
 def _downsample_delta(delta: np.ndarray, max_side: int = 64) -> list[list[float]]:
@@ -2073,28 +2085,69 @@ def create_app() -> FastAPI:
         return FileResponse(path, media_type=media, filename=path.name)
 
     def _cosmos_payload(
-        url: str,
+        url: str | None,
         cam: str,
         h: int,
         mf: int,
         *,
         model_id: str = "nvidia/Cosmos-Reason2-2B",
+        mode: str = "historical",
     ) -> dict[str, Any]:
+        """Real frames → real Cosmos-Reason2-2B inference on the GPU (no deterministic bypass)."""
+        from optimization.cuopt_routing import _gpu_snapshot
+        from vision.cosmos_frames import (
+            CosmosModelError,
+            acquire_frames,
+            record_observations,
+        )
+        from vision.cosmos_reason2_vlm import (
+            COSMOS_REASON2_ID,
+            load_cosmos_reason2_2b,
+            release_cosmos_vram,
+            vlm_runtime_info,
+        )
         from vision.cosmos_transit_monitor import (
-            CosmosTransitAnalyzer,
-            IngestionStatus,
+            _best_exterior_flood_frame_index,
+            analyze_video_frames,
             list_cosmos_models,
             resolve_cosmos_model,
         )
 
         mid, meta = resolve_cosmos_model(model_id)
-        analyzer = CosmosTransitAnalyzer(prefer_live=False, cosmos_model=mid)
-        result = analyzer.ingest_and_analyze_video(
-            url, camera_id=cam, hour=h, max_frames=mf, model_id=mid
-        )
-        status = result.get("ingestion_status")
+        if mid != COSMOS_REASON2_ID:
+            raise ValueError(f"{mid} is not hosted on this machine; only {COSMOS_REASON2_ID} runs locally")
+        acq = acquire_frames(mode=mode, camera_id=cam, source_url=url, max_frames=mf)
+        frames = acq["frames"]
+        gpu_before = _gpu_snapshot()
+        t_load = time.perf_counter()
+        try:
+            load_cosmos_reason2_2b()
+        except Exception as exc:  # noqa: BLE001
+            raise CosmosModelError(f"Cosmos-Reason2-2B failed to load: {exc}") from exc
+        load_ms = (time.perf_counter() - t_load) * 1000.0
+        try:
+            import torch
+
+            torch.cuda.reset_peak_memory_stats()
+        except Exception:  # noqa: BLE001
+            torch = None  # type: ignore[assignment]
+        t_inf = time.perf_counter()
+        dets = analyze_video_frames(frames, camera_id=cam, hour=h, prefer_live=False, model_id=mid)
+        infer_ms = (time.perf_counter() - t_inf) * 1000.0
+        if dets and all(str(d.source).endswith("unavailable") for d in dets):
+            raise CosmosModelError("Cosmos-Reason2-2B produced no output: " + str(dets[0].chain_of_thought)[:240])
+        runtime = vlm_runtime_info()
+        peak_mib = None
+        if torch is not None and torch.cuda.is_available():
+            peak_mib = round(torch.cuda.max_memory_allocated() / 2**20, 1)
+        gpu_after = _gpu_snapshot()
+        released = {"released": False, "kept_resident": True}
+        if os.environ.get("COSMOS_KEEP_RESIDENT", "").strip() not in {"1", "true", "yes"}:
+            released = release_cosmos_vram()
+        gpu_released = _gpu_snapshot()
+
         detections = []
-        for d in result.get("detections") or []:
+        for d in dets:
             detections.append(
                 {
                     "timestamp_label": d.timestamp_label,
@@ -2105,8 +2158,7 @@ def create_app() -> FastAPI:
                     "bboxes": d.bboxes,
                     "detections": d.bboxes,
                     "is_flooded": bool(
-                        d.hazard_class
-                        not in {"NO_FLOOD_INDOOR_OR_CUTAWAY", "REJECTED_NON_STREET"}
+                        d.hazard_class not in {"NO_FLOOD_INDOOR_OR_CUTAWAY", "REJECTED_NON_STREET"}
                         and float(d.estimated_depth_m or 0) > 0
                     ),
                     "raw_frame_b64": d.raw_frame_png_b64,
@@ -2120,20 +2172,68 @@ def create_app() -> FastAPI:
                     "source": d.source,
                 }
             )
-        best_idx = result.get("best_flood_frame_index", result.get("worst_frame_index"))
+        best_idx = _best_exterior_flood_frame_index(dets)
+        peak_depth = max((d.estimated_depth_m for d in dets), default=0.0)
+        # Only geotagged live DOT-camera results feed assimilation / map pins.
+        if mode == "live" and acq.get("dot_camera"):
+            dc = acq["dot_camera"]
+            record_observations(
+                "live",
+                [
+                    {
+                        "camera_id": dc["id"], "lon": dc["longitude"], "lat": dc["latitude"],
+                        "estimated_depth_m": d.estimated_depth_m, "confidence": d.confidence,
+                        "hazard_class": d.hazard_class, "label": dc["name"], "mode": "street",
+                        "route": None, "source": d.source,
+                    }
+                    for d in dets
+                    if d.hazard_class != "REJECTED_NON_STREET" and d.estimated_depth_m >= 0.05
+                ],
+            )
+        status = {
+            "source_type": acq["source_type"],
+            "video_title": acq["source_label"],
+            "resolution": "x".join(str(v) for v in (frames[0].rgb.shape[1], frames[0].rgb.shape[0])),
+            "total_frames_extracted": len(frames),
+            "error_reason": None,
+            "ok": True,
+            "source_url": acq.get("source_ref"),
+            "elapsed_ms": acq["acquire_ms"],
+        }
         return {
-            "ingestion_status": status.to_dict() if isinstance(status, IngestionStatus) else result.get("ingestion"),
-            "ingestion_banner": result.get("ingestion_banner"),
-            "source_type": result.get("source_type"),
-            "resolution": result.get("resolution"),
-            "peak_depth_m": result.get("peak_depth_m"),
+            "ingestion_status": status,
+            "ingestion_banner": f"{acq['source_type'].upper()} · {acq['source_label']} · {len(frames)} real frames",
+            "source_type": acq["source_type"],
+            "resolution": status["resolution"],
+            "peak_depth_m": peak_depth,
             "best_flood_frame_index": best_idx,
             "worst_frame_index": best_idx,
             "detections": detections,
             "camera_id": cam,
+            "mode": mode,
             "model_id": mid,
-            "model_badge": meta.get("badge") or result.get("model_badge"),
-            "model_label": meta.get("label") or result.get("model_label"),
+            "model_badge": meta.get("badge"),
+            "model_label": meta.get("label"),
+            "inference": {
+                "real_model": True,
+                "model_id": runtime.get("model_id") or mid,
+                "device": runtime.get("device"),
+                "dtype": runtime.get("dtype"),
+                "load_ms": round(load_ms, 1),
+                "infer_ms": round(infer_ms, 1),
+                "ms_per_frame": round(infer_ms / max(len(frames), 1), 1),
+                "n_frames": len(frames),
+                "acquire_ms": acq["acquire_ms"],
+                "source_type": acq["source_type"],
+                "source_label": acq["source_label"],
+                "dot_camera": acq.get("dot_camera"),
+                "geotagged": acq.get("geotagged", mode == "live"),
+                "gpu_before": gpu_before,
+                "gpu_after": gpu_after,
+                "gpu_after_release": gpu_released,
+                "vram_peak_mib": peak_mib,
+                "vram_release": released,
+            },
             "available_models": list_cosmos_models(),
         }
 
@@ -2148,15 +2248,22 @@ def create_app() -> FastAPI:
     @app.post("/api/cosmos/analyze")
     def cosmos_analyze(body: CosmosAnalyzeRequest) -> JSONResponse:
         try:
-            url = body.source_url or "preset-b61-gowanus"
             cam = body.camera_id or _route_to_camera(body.route_id)
+            mode = "live" if body.event_id == "live" else "historical"
             return JSONResponse(
                 _sanitize_json_values(
-                    _cosmos_payload(url, cam, (body.step // 6) if body.step is not None else body.hour, body.max_frames, model_id=body.model_id)
+                    _cosmos_payload(
+                        body.source_url, cam,
+                        (body.step // 6) if body.step is not None else body.hour,
+                        body.max_frames, model_id=body.model_id, mode=mode,
+                    )
                 )
             )
+        except ValueError as exc:
+            return _api_error(exc, status_code=400)
         except Exception as exc:
-            return _api_error(exc)
+            # CosmosSourceUnavailable / CosmosModelError → 503 with the real reason, never a canned result
+            return _api_error(exc, status_code=503)
 
     @app.post("/api/cosmos/analyze/upload")
     async def cosmos_analyze_upload(
@@ -2174,24 +2281,31 @@ def create_app() -> FastAPI:
             cam = _route_to_camera(route_id)
             return JSONResponse(
                 _sanitize_json_values(
-                    _cosmos_payload(str(dest), cam, hour, max_frames, model_id=model_id)
+                    _cosmos_payload(str(dest), cam, hour, max_frames, model_id=model_id, mode="historical")
                 )
             )
+        except ValueError as exc:
+            return _api_error(exc, status_code=400)
         except Exception as exc:
-            return _api_error(exc)
+            return _api_error(exc, status_code=503)
 
     @app.post("/api/archive/snapshot")
     def archive_snapshot(body: ArchiveSnapshotRequest) -> JSONResponse:
         try:
-            from telemetry.live_ingestion import fetch_floodnet_sensors, fetch_noaa_pair
+            from api.real_obs import residual_inputs
             from validation.storm_archiver import archive_storm_snapshot
-            from vision.cosmos_transit_monitor import CosmosTransitAnalyzer
 
-            floodnet = [fn.to_dict() for fn in fetch_floodnet_sensors(hour=body.hour, allow_network=False)]
-            for row in floodnet:
-                row["forecast_m"] = max(0.0, float(row["observed_depth_m"]) * 0.8)
-            tides = {k: v.to_dict() for k, v in fetch_noaa_pair(hour=body.hour, allow_network=False).items()}
-            cosmos = CosmosTransitAnalyzer(prefer_live=False).detections_for_assimilation(hour=body.hour)
+            scene = _load_scene_dict(
+                event_id=body.event_id, scenario="S01", quantile="P50", hour=body.hour,
+                sewer_clogging=body.sewer_blockage_pct,
+                mode="live" if body.event_id == "live" else "historical",
+            )
+            mode_a = "live" if body.event_id == "live" else "historical"
+            res = residual_inputs(
+                list(scene.get("flood_cells") or []), event_id=body.event_id, mode=mode_a,
+                step=int(body.hour) * 6, cosmos_obs=_cosmos_real_obs(mode_a),
+            )
+            floodnet, tides, cosmos = res["floodnet"], res["tides"], res["cosmos"]
             arch = archive_storm_snapshot(
                 body.event_id,
                 root=REPO_ROOT,
@@ -2262,6 +2376,10 @@ def create_app() -> FastAPI:
         except HTTPException:
             raise
         except Exception as exc:
+            from optimization.cuopt_routing import CuOptUnavailableError
+
+            if isinstance(exc, CuOptUnavailableError):
+                return _api_error(exc, status_code=503)  # GPU cuOpt failed; no silent CPU stand-in
             return _api_error(exc)
 
     # Mount built React frontend AFTER all /api/* routes (never swallow API paths).

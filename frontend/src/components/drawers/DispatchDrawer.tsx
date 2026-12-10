@@ -137,6 +137,16 @@ export function DispatchDrawer({
               {result.solver_backend} · ETA {result.total_eta_min.toFixed(1)} min · dry{" "}
               {result.dry_baseline_eta_min.toFixed(1)} min
             </p>
+            {result.solver_telemetry ? (
+              <p className="text-emerald-300">
+                cuOpt {result.solver_telemetry.cuopt_version} · {result.solver_telemetry.solver_status} ·{" "}
+                {result.solver_telemetry.gpu_total_ms?.toFixed(0)} ms (matrix{" "}
+                {result.solver_telemetry.cost_matrix_ms?.toFixed(0)} + VRP {result.solver_telemetry.vrp_solve_ms?.toFixed(0)}) ·{" "}
+                {result.solver_telemetry.gpu_after?.name} {result.solver_telemetry.gpu_after?.vram_used_mib} MiB
+              </p>
+            ) : (
+              <p className="text-amber-300">CPU solver (cuOpt not used){result.gpu_error ? ` · ${result.gpu_error}` : ""}</p>
+            )}
             <p>
               Detour {result.detour_delay_min >= 0 ? "+" : ""}
               {result.detour_delay_min.toFixed(1)} min · {result.blocked_segments_count} blocked segments

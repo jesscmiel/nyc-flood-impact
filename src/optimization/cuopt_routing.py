@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -267,6 +268,34 @@ def _probe_cuopt() -> tuple[bool, str | None]:
 
 
 CUOPT_AVAILABLE, CUOPT_IMPORT_ERROR = _probe_cuopt()
+
+
+class CuOptUnavailableError(RuntimeError):
+    """GPU cuOpt was requested (the default) but did not produce the solution."""
+
+
+def _gpu_snapshot() -> dict[str, Any]:
+    """Live ``nvidia-smi`` reading (name, VRAM used MiB, utilisation %)."""
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5, check=True,
+        ).stdout.strip().splitlines()[0]
+        name, mem, util = [x.strip() for x in out.split(",")]
+        return {"name": name, "vram_used_mib": int(mem), "util_pct": int(util)}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _cuopt_version() -> str | None:
+    try:
+        import cuopt
+
+        return str(getattr(cuopt, "__version__", None))
+    except Exception:
+        return None
 DEFAULT_SOLVER_BACKEND = "nvidia_cuopt_gpu" if CUOPT_AVAILABLE else "cpu_fallback"
 
 
@@ -763,6 +792,7 @@ def _cuopt_dispatch(
     weights: np.ndarray,
     target_graph_nodes: np.ndarray,
     n_depots: int,
+    telemetry: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, list[dict[str, Any]], list[int], list[list[int]] | None]:
     """GPU cost matrix + VRP. Returns (cost, route_seqs, infeasible_order_indexes, waypoint_node_chains)."""
     from cuopt import distance_engine, routing
@@ -776,7 +806,10 @@ def _cuopt_dispatch(
         np.ascontiguousarray(weights, dtype=np.float32),
     )
     targets = np.ascontiguousarray(target_graph_nodes, dtype=np.int32)
+    t_mx = time.perf_counter()
     cost = _as_dense(matrix.compute_cost_matrix(targets), len(targets))
+    if telemetry is not None:
+        telemetry["cost_matrix_ms"] = round((time.perf_counter() - t_mx) * 1000.0, 2)
 
     n_orders = len(targets) - n_depots
     if n_orders <= 0:
@@ -797,8 +830,14 @@ def _cuopt_dispatch(
 
     settings = routing.SolverSettings()
     settings.set_time_limit(2.0)
+    t_vrp = time.perf_counter()
     solution = routing.Solve(dm, settings)
     status = int(solution.get_status())
+    if telemetry is not None:
+        telemetry["vrp_solve_ms"] = round((time.perf_counter() - t_vrp) * 1000.0, 2)
+        telemetry["solver_status_code"] = status
+        telemetry["solver_status"] = {0: "SUCCESS", 1: "FAIL", 2: "TIMEOUT", 3: "EMPTY"}.get(status, str(status))
+        telemetry["time_limit_s"] = 2.0
     # 0 SUCCESS, 2 TIMEOUT (a route may still be present). 1 FAIL, 3 EMPTY.
     if status not in (0, 2):
         message = ""
@@ -1078,6 +1117,7 @@ def _solve_one(
     intervention_diff: list[dict[str, Any]] | None,
     backend: str,
     step: int | None = None,
+    allow_cpu_fallback: bool = False,
 ) -> dict[str, Any]:
     edges = annotate_edge_weights(
         graph,
@@ -1129,15 +1169,26 @@ def _solve_one(
     waypoint_chains = None
     matrix_source = "scipy.sparse.csgraph.dijkstra"
     solved_backend = "cpu_fallback"
+    telemetry: dict[str, Any] = {"requested_backend": backend}
+    if not feasible_orders:
+        # Nothing to solve: report the requested backend honestly rather than mislabelling it a CPU fallback.
+        solved_backend = backend
+        telemetry["skipped"] = "no feasible orders (every depot path is flood-blocked)"
 
     if feasible_orders:
         if use_gpu:
             try:
+                gpu_before = _gpu_snapshot()
+                t_gpu = time.perf_counter()
                 feas_ids = [DEPOT_IDS[i] for i in range(n_depots)] + [order_ids[o] for o in feasible_orders]
                 feas_nodes = np.asarray([id_to_node[i]["index"] for i in feas_ids], dtype=np.int32)
                 gpu_cost, gpu_routes, gpu_infeas, waypoint_chains = _cuopt_dispatch(
-                    offsets, indices, weights.astype(np.float32), feas_nodes, n_depots
+                    offsets, indices, weights.astype(np.float32), feas_nodes, n_depots, telemetry
                 )
+                telemetry["gpu_total_ms"] = round((time.perf_counter() - t_gpu) * 1000.0, 2)
+                telemetry["gpu_before"] = gpu_before
+                telemetry["gpu_after"] = _gpu_snapshot()
+                telemetry["cuopt_version"] = _cuopt_version()
                 # Map GPU location indices (depots + feasible orders) back to global order indexes.
                 for idx in gpu_infeas:
                     if 0 <= idx < len(feasible_orders):
@@ -1176,6 +1227,10 @@ def _solve_one(
                 sequences = []
                 waypoint_chains = None
                 solved_backend = "cpu_fallback"
+                if not allow_cpu_fallback:
+                    raise CuOptUnavailableError(
+                        f"GPU cuOpt solve failed and CPU fallback is disabled: {gpu_error}"
+                    ) from exc
 
         if solved_backend != "nvidia_cuopt_gpu":
             feas_order_locs = [order_locs[o] for o in feasible_orders]
@@ -1217,6 +1272,7 @@ def _solve_one(
 
     return {
         "solved_backend": solved_backend,
+        "solver_telemetry": telemetry,
         "gpu_error": gpu_error,
         "matrix_source": matrix_source,
         "routes": routes,
@@ -1276,6 +1332,7 @@ def solve_flood_aware_dispatch(
     root: Path | None = None,
     solver_backend: str | None = None,
     step: int | None = None,
+    allow_cpu_fallback: bool = False,
 ) -> dict[str, Any]:
     """Dispatch flood-safe routes for one storm hour and compare them to T+0h.
 
@@ -1310,6 +1367,8 @@ def solve_flood_aware_dispatch(
     if backend not in {"nvidia_cuopt_gpu", "cpu_fallback"}:
         raise ValueError(f"unknown solver_backend {backend!r}")
     if backend == "nvidia_cuopt_gpu" and not CUOPT_AVAILABLE:
+        if not allow_cpu_fallback:
+            raise CuOptUnavailableError(f"cuOpt is not importable: {CUOPT_IMPORT_ERROR}")
         backend = "cpu_fallback"
 
     graph = load_emergency_road_graph(root)
@@ -1321,6 +1380,7 @@ def solve_flood_aware_dispatch(
         intervention_diff=intervention_diff,
         backend=backend,
         step=step,
+        allow_cpu_fallback=allow_cpu_fallback,
     )
     # Keep the T+0h comparison on the same solver that produced the storm routes.
     dry = _solve_one(
@@ -1399,6 +1459,7 @@ def solve_flood_aware_dispatch(
     )
     return {
         "solver_backend": wet["solved_backend"],
+        "solver_telemetry": wet["solver_telemetry"],
         "matrix_source": wet["matrix_source"],
         "gpu_error": wet["gpu_error"],
         "cuopt_available": CUOPT_AVAILABLE,

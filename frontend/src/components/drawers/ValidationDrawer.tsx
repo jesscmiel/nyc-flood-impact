@@ -44,6 +44,19 @@ export function ValidationDrawer({ scene, hour, sewer, onClose, eventId }: Valid
         </button>
       </div>
       <div className="space-y-3 overflow-y-auto p-3 text-xs">
+        <div className="rounded border border-desk-border bg-slate-900/70 p-2 font-mono text-[10px]">
+          <p className="text-slate-500">Assimilate live</p>
+          {scene?.live_telemetry?.assimilated ? (
+            <p className="text-emerald-300">
+              {scene.live_telemetry.rmse_badge} · {JSON.stringify(scene.live_telemetry.sources)} · diagnostic only
+              (not applied to cells)
+            </p>
+          ) : (
+            <p className="text-amber-300">
+              {scene?.live_telemetry?.reason || scene?.live_telemetry?.error || "off"}
+            </p>
+          )}
+        </div>
         <MetricsPanel metrics={metrics} demSha={scene?.dem_sha} />
         <button type="button" className="desk-btn desk-btn-primary w-full justify-center" onClick={archive}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
@@ -67,7 +80,7 @@ function MetricsPanel({
   metrics: Record<string, unknown>;
   demSha?: string;
 }) {
-  const entries = Object.entries(metrics);
+  const entries = Object.entries(metrics).filter(([, v]) => v === null || typeof v !== "object");
   return (
     <div className="space-y-2">
       {demSha ? (
@@ -77,10 +90,10 @@ function MetricsPanel({
         <p className="text-slate-500">No validation metrics in current scene.</p>
       ) : (
         <ul className="space-y-1 font-mono text-[11px]">
-          {entries.slice(0, 12).map(([k, v]) => (
+          {entries.slice(0, 30).map(([k, v]) => (
             <li key={k} className="flex justify-between gap-2 border-b border-slate-800/80 py-1">
               <span className="text-slate-500">{k}</span>
-              <span className="text-cyan-200">{typeof v === "number" ? v.toFixed(3) : String(v)}</span>
+              <span className="text-cyan-200">{typeof v === "number" ? v.toFixed(3) : v === null ? "—" : String(v)}</span>
             </li>
           ))}
         </ul>

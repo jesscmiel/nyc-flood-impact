@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from api.server import FRONTEND_DIST, create_app
@@ -221,32 +223,48 @@ def test_api_interventions_simulate_red_hook_berm() -> None:
     assert body.get("protected_buildings") is not None
 
 
-def test_api_cosmos_analyze() -> None:
+def test_api_cosmos_analyze_runs_real_vlm_on_archived_ida_footage() -> None:
+    """Real frames (archived Ida clip on disk) -> real Cosmos-Reason2-2B on the GPU; nothing canned."""
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA GPU required for Cosmos-Reason2-2B")
     r = _client().post(
         "/api/cosmos/analyze",
-        json={
-            "source_url": "preset-b61-gowanus",
-            "route_id": "B61",
-            "hour": 14,
-            "max_frames": 4,
-        },
+        json={"event_id": "ida_2021", "route_id": "B61", "hour": 14, "max_frames": 4},
     )
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text[:300]
     body = r.json()
-    assert body.get("ingestion_status")
-    status = body["ingestion_status"]
-    assert status.get("source_type") in {
-        "youtube_live",
-        "youtube_cached",
-        "uploaded_mp4",
-        "fallback_synthetic",
-    }
-    assert status.get("total_frames_extracted", 0) >= 2 or len(body.get("detections") or []) >= 2
-    dets = body.get("detections") or []
-    assert dets
+    inf = body["inference"]
+    assert inf["real_model"] is True and inf["device"].startswith("cuda") and inf["dtype"] == "bfloat16"
+    assert inf["model_id"] == "nvidia/Cosmos-Reason2-2B"
+    assert inf["source_type"] == "archived_ida_footage" and inf["n_frames"] >= 2
+    assert inf["infer_ms"] > 0 and inf["ms_per_frame"] > 0 and inf["vram_peak_mib"] > 1000
+    assert inf["vram_release"]["released"] is True
+    assert body["ingestion_status"]["source_type"] == "archived_ida_footage"
+    dets = body["detections"]
+    assert len(dets) >= 2
+    assert all(d["source"] == "cosmos_reason2_2b_vlm" for d in dets)
     d0 = dets[0]
-    assert d0.get("raw_frame_b64") or d0.get("annotated_frame_b64")
-    assert d0.get("scene") and d0.get("water") and d0.get("safety_hazard") and d0.get("mechanism")
+    assert d0.get("raw_frame_b64") and d0.get("scene") and d0.get("water")
+
+
+def test_api_cosmos_analyze_live_is_real_or_explicit_error() -> None:
+    """Live: a real NYC DOT snapshot through the VLM, or an explicit 503 — never a canned 200."""
+    r = _client().post("/api/cosmos/analyze", json={"event_id": "live", "route_id": "B61", "max_frames": 2})
+    if r.status_code == 200:
+        body = r.json()
+        assert body["inference"]["source_type"] == "nyc_dot_live_camera"
+        assert body["inference"]["dot_camera"]["distance_km"] <= 1.0
+        assert all(d["source"] == "cosmos_reason2_2b_vlm" for d in body["detections"])
+    else:
+        assert r.status_code == 503 and r.json().get("error")
+
+
+def test_api_cosmos_rejects_synthetic_preset_and_subway() -> None:
+    r = _client().post("/api/cosmos/analyze", json={"event_id": "live", "camera_id": "subway-carroll"})
+    assert r.status_code == 503 and "subway" in r.json()["error"].lower()
+    r = _client().post("/api/cosmos/analyze", json={"model_id": "nvidia/Cosmos3-Nano"})
+    assert r.status_code == 400
 
 
 def test_api_archive_snapshot() -> None:
