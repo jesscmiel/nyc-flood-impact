@@ -65,8 +65,28 @@ const ROAD_AMBER = "#ffb020";
 const ROAD_CRIMSON = "#ff2d55";
 const ASSET_CYAN = "#22e5ff";
 const COMPROMISED_ASSETS_SOURCE = "compromised-assets-geojson";
+const COMPROMISED_CLUSTER_SOURCE = "compromised-cluster-geojson";
+const COMPROMISED_CLUSTERS = "compromised-clusters";
+const COMPROMISED_CLUSTER_SINGLE = "compromised-cluster-single";
+const COMPROMISED_CLUSTER_BADGE = "compromised-cluster-badge"; // no "label" in the id: occlusion pass moves *label* symbols
+const LIFELINE_ICONS = "lifeline-icons";
+/** Local overlays (arterials, assets, breaches) only from borough zoom; CONUS / regional views stay weather-only. */
+const LOCAL_MINZOOM = 9.5;
+/** Street zoom: clusters give way to individual critical lifelines. */
+const STREET_MINZOOM = 12.5;
+const LIFELINE_KINDS = ["hospital", "substation", "subway", "approach"] as const;
+type LifelineKind = (typeof LIFELINE_KINDS)[number] | "other";
+interface CompromisedPoint {
+  id: string;
+  name: string;
+  lon: number;
+  lat: number;
+  depth: number;
+  severity: "crimson" | "amber" | "cyan";
+  kind: LifelineKind;
+}
+const APPROACH_RE = /tunnel|bridge|approach/i;
 const COMPROMISED_ASSETS_HALO = "compromised-assets-halo";
-const COMPROMISED_ASSETS_CORE = "compromised-assets-core";
 /** Infrastructure overlays that must always sit ABOVE the radar/cloud weather stack (bottom → top). */
 /**
  * Invisible anchors for deck.gl 9 interleaved layer groups. deck keeps a group with ``beforeId`` directly beneath
@@ -81,8 +101,14 @@ const OVERLAY_ABOVE_WEATHER = [
   OVERLAY_ANCHOR,
   COMPROMISED_ROADS_CASING, // Flooded arterials
   COMPROMISED_ROADS_LAYER,
-  COMPROMISED_ASSETS_HALO, // Compromised assets / top breaches
-  COMPROMISED_ASSETS_CORE,
+];
+/** Above the (3D) buildings: decision overlays must never be buried by the skyline. */
+const OVERLAY_ABOVE_BUILDINGS = [
+  COMPROMISED_CLUSTERS,
+  COMPROMISED_CLUSTER_SINGLE,
+  COMPROMISED_CLUSTER_BADGE,
+  COMPROMISED_ASSETS_HALO, // street-zoom lifelines / all assets
+  LIFELINE_ICONS,
   deckGroup(OVERLAY_TOP_ANCHOR), // dispatch routes + 311 reports (deck)
   OVERLAY_TOP_ANCHOR,
 ];
@@ -125,9 +151,17 @@ function ensureTail(map: maplibregl.Map, ids: string[]): void {
 }
 
 /** Re-stack: weather rasters < flood/arterials/assets/breaches/311 < labels < 3D buildings. Idempotent. */
+const FULL_OVERLAY_STACK = [
+  ...OVERLAY_ABOVE_WEATHER,
+  ...LABELS_ABOVE_WEATHER,
+  INUNDATED_BUILDINGS_LAYER, // flood-tier footprints glow *under* the translucent glass skyline
+  OSM_BUILDINGS_LAYER_ID,
+  ...OVERLAY_ABOVE_BUILDINGS,
+];
+
 function raiseOverlaysAboveWeather(map: maplibregl.Map): void {
   ensureOverlayAnchors(map);
-  ensureTail(map, [...OVERLAY_ABOVE_WEATHER, ...LABELS_ABOVE_WEATHER, OSM_BUILDINGS_LAYER_ID]);
+  ensureTail(map, FULL_OVERLAY_STACK);
 }
 
 type StackKind = "cloud" | "radar";
@@ -232,6 +266,7 @@ function buildBasemapStyle(mode: BasemapMode): maplibregl.StyleSpecification {
   return {
     version: 8,
     glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+    transition: { duration: 150, delay: 0 }, // timeline ticks cross-fade instead of strobing
     sources: {
       "basemap-raster": {
         type: "raster",
@@ -337,7 +372,7 @@ function cellsToSmoothBitmap(
   mode: "flood" | "radar",
   bounds: RasterBounds,
   size = 512,
-): string | null {
+): HTMLCanvasElement | null {
   if (typeof document === "undefined" || !cells.length) return null;
   const gridN = Math.max(24, Math.min(96, Math.round(Math.sqrt(cells.length))));
   const lo = document.createElement("canvas");
@@ -423,7 +458,9 @@ function cellsToSmoothBitmap(
     }
   }
   hiCtx.putImageData(hiImg, 0, 0);
-  return hi.toDataURL("image/png");
+  // Return the canvas itself: deck.gl uploads it synchronously. A per-tick PNG data URI is decoded async, so the
+  // flood layer blanked for a frame on every timeline step (strobing during Play).
+  return hi;
 }
 
 function publishFrameCache(ready: number, total: number, phase: PreloadPhase): void {
@@ -498,7 +535,96 @@ function layerBeforeBuildings(map: maplibregl.Map): string | undefined {
 
 /** Keep state borders / roads / place labels above weather rasters. */
 function enforceLabelStackAboveWeather(map: maplibregl.Map): void {
-  ensureTail(map, [...LABELS_ABOVE_WEATHER, OSM_BUILDINGS_LAYER_ID]);
+  // Same single source of truth as raiseOverlaysAboveWeather (two different tails would fight on every styledata).
+  ensureTail(map, FULL_OVERLAY_STACK);
+}
+
+function compromisedPoints(assets: ClassifiedAsset[], frameIdx: number): CompromisedPoint[] {
+  const out: CompromisedPoint[] = [];
+  for (const a of assets || []) {
+    const t = (a.type || "").toLowerCase();
+    let lon = a.lon;
+    let lat = a.lat;
+    let kind: LifelineKind;
+    if (t === "road") {
+      if (!APPROACH_RE.test(a.name || "")) continue; // ordinary arterials are drawn as lines, not points
+      const path = a.path as number[][] | undefined;
+      const mid = path?.[Math.floor((path?.length || 0) / 2)];
+      if (!mid) continue;
+      [lon, lat] = [mid[0], mid[1]];
+      kind = "approach";
+    } else if (INFRA_TYPES.has(t)) {
+      kind = t === "hospital" || t === "substation" || t === "subway" ? t : "other";
+    } else continue;
+    if (lon == null || lat == null) continue;
+    const d = hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx);
+    if (d < ASSET_THRESHOLD_M) continue;
+    out.push({
+      id: a.id,
+      name: a.name || a.id,
+      lon: Number(lon),
+      lat: Number(lat),
+      depth: d,
+      severity: d > 0.5 ? "crimson" : d >= ROAD_CLOSURE_M ? "amber" : "cyan",
+      kind,
+    });
+  }
+  return out;
+}
+
+/** Crisp 2× canvas icons for street-zoom lifelines (white glyph on dark disc; the severity ring is the halo layer). */
+function ensureLifelineIcons(map: maplibregl.Map): void {
+  const S = 40;
+  for (const kind of LIFELINE_KINDS) {
+    const id = `lifeline-${kind}`;
+    if (map.hasImage(id)) continue;
+    const c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d");
+    if (!g) continue;
+    g.fillStyle = OVERLAY_HALO;
+    g.beginPath();
+    g.arc(S / 2, S / 2, S * 0.36, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#f8fafc";
+    g.strokeStyle = "#f8fafc";
+    g.lineWidth = 3;
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    if (kind === "hospital") {
+      g.fillRect(S / 2 - 2.5, S / 2 - 9, 5, 18);
+      g.fillRect(S / 2 - 9, S / 2 - 2.5, 18, 5);
+    } else if (kind === "substation") {
+      g.beginPath();
+      g.moveTo(S / 2 + 2, S / 2 - 10);
+      g.lineTo(S / 2 - 6, S / 2 + 1);
+      g.lineTo(S / 2 + 1, S / 2 + 1);
+      g.lineTo(S / 2 - 2, S / 2 + 10);
+      g.lineTo(S / 2 + 6, S / 2 - 1);
+      g.lineTo(S / 2 - 1, S / 2 - 1);
+      g.closePath();
+      g.fill();
+    } else if (kind === "subway") {
+      g.beginPath(); // "M" for MTA subway
+      g.moveTo(S / 2 - 8, S / 2 + 8);
+      g.lineTo(S / 2 - 8, S / 2 - 8);
+      g.lineTo(S / 2, S / 2 + 2);
+      g.lineTo(S / 2 + 8, S / 2 - 8);
+      g.lineTo(S / 2 + 8, S / 2 + 8);
+      g.stroke();
+    } else {
+      g.beginPath(); // tunnel / bridge approach: arch
+      g.arc(S / 2, S / 2 + 6, 9, Math.PI, 0);
+      g.moveTo(S / 2 - 11, S / 2 + 6);
+      g.lineTo(S / 2 + 11, S / 2 + 6);
+      g.stroke();
+    }
+    try {
+      map.addImage(id, g.getImageData(0, 0, S, S), { pixelRatio: 2 });
+    } catch {
+      /* already added by a concurrent pass */
+    }
+  }
 }
 
 /** Resolves once the style JSON exists (sources/layers can be added). Unlike "idle", this never waits on basemap tiles. */
@@ -642,6 +768,20 @@ function applyCityLighting(map: maplibregl.Map, enabled: boolean) {
   }
 }
 
+/** OpenFreeMap building tiles start at z13: skyline + flood-tier footprints fade in together over 13 → 14. */
+const BUILDINGS_MINZOOM = 13;
+const BUILDINGS_FULLZOOM = 14;
+/** Translucent architectural glass: flooded streets, arterials and markers stay visible through the skyline. */
+const GLASS_OPACITY: maplibregl.ExpressionSpecification = [
+  "interpolate",
+  ["linear"],
+  ["zoom"],
+  BUILDINGS_MINZOOM,
+  0,
+  BUILDINGS_FULLZOOM,
+  0.48,
+];
+
 const BUILDING_SLATE: maplibregl.ExpressionSpecification = [
   "interpolate",
   ["linear"],
@@ -659,7 +799,7 @@ function applyOsm3dBuildingPaint(map: maplibregl.Map) {
     map.setPaintProperty(OSM_BUILDINGS_LAYER_ID, "fill-extrusion-color", BUILDING_SLATE);
     map.setPaintProperty(OSM_BUILDINGS_LAYER_ID, "fill-extrusion-height", ["get", "render_height"]);
     map.setPaintProperty(OSM_BUILDINGS_LAYER_ID, "fill-extrusion-base", ["get", "render_min_height"]);
-    map.setPaintProperty(OSM_BUILDINGS_LAYER_ID, "fill-extrusion-opacity", 0.92);
+    map.setPaintProperty(OSM_BUILDINGS_LAYER_ID, "fill-extrusion-opacity", GLASS_OPACITY);
     map.setPaintProperty(OSM_BUILDINGS_LAYER_ID, "fill-extrusion-vertical-gradient", true);
   } catch {
     /* style settling */
@@ -731,13 +871,13 @@ function ensure3dBuildings(map: maplibregl.Map, enabled: boolean) {
     source: found.sourceId,
     "source-layer": found.sourceLayer,
     type: "fill-extrusion",
-    minzoom: 11,
+    minzoom: BUILDINGS_MINZOOM,
     layout: { visibility: "visible" },
     paint: {
       "fill-extrusion-color": BUILDING_SLATE,
       "fill-extrusion-height": ["get", "render_height"],
       "fill-extrusion-base": ["get", "render_min_height"],
-      "fill-extrusion-opacity": 0.92,
+      "fill-extrusion-opacity": GLASS_OPACITY,
       "fill-extrusion-vertical-gradient": true,
     },
   };
@@ -800,6 +940,8 @@ export function MapCanvas({
   const [activeLayer, setActiveLayer] = useState<MapLayerId>("flood");
   const [showGoes, setShowGoes] = useState(true);
   const [showRadarTiles, setShowRadarTiles] = useState(true);
+  const [showAllAssets, setShowAllAssets] = useState(false);
+  const inundatedSigRef = useRef("");
   const [show311, setShow311] = useState(false);
   const [basemapMode, setBasemapMode] = useState<BasemapMode>("satellite");
   const basemapModeRef = useRef<BasemapMode>(basemapMode);
@@ -847,6 +989,10 @@ export function MapCanvas({
   const isLive = eventMode === "live" || sceneMode === "live" || String(scene?.config?.operational_mode || "") === "live";
   /** Frame index into flood_cells series (live = 10m step index; historical = hour). */
   const frameIdx = isLive ? currentHour : currentHour;
+  const compromisedCount = useMemo(
+    () => (dryClear ? 0 : compromisedPoints(assets, frameIdx).length),
+    [assets, frameIdx, dryClear],
+  );
   const rasterBounds: RasterBounds = useMemo(() => {
     if (flood?.bounds) {
       return {
@@ -880,13 +1026,13 @@ export function MapCanvas({
     }
 
     if (activeLayer === "flood" && cells.length && !is3d && !dryClear) {
-      const uri = cellsToSmoothBitmap(cells, frameIdx, "flood", rasterBounds, 512);
-      if (uri) {
+      const floodCanvas = cellsToSmoothBitmap(cells, frameIdx, "flood", rasterBounds, 512);
+      if (floodCanvas) {
         result.push(
           new BitmapLayer({
             id: "flood-smooth-512",
             beforeId: OVERLAY_ANCHOR,
-            image: uri,
+            image: floodCanvas,
             bounds: bitmapBounds,
             opacity: 0.82,
             pickable: false,
@@ -1271,28 +1417,55 @@ export function MapCanvas({
         });
       }
       const fc = { type: "FeatureCollection" as const, features };
+      // Only push data when the footprint set / tiers changed: this also runs on "idle" (building tiles finished
+      // loading after a camera move), and an unconditional setData there would re-trigger idle forever.
+      const sig = features
+        .map((f) => `${(f.geometry as GeoJSON.Polygon).coordinates?.[0]?.[0]?.join(",")}:${Math.round(Number(f.properties?.flood_depth) * 10)}`)
+        .join("|");
       if (!map.getSource(INUNDATED_BUILDINGS_SOURCE)) {
         map.addSource(INUNDATED_BUILDINGS_SOURCE, { type: "geojson", data: fc });
-      } else {
+        inundatedSigRef.current = sig;
+      } else if (sig !== inundatedSigRef.current) {
         (map.getSource(INUNDATED_BUILDINGS_SOURCE) as maplibregl.GeoJSONSource).setData(fc);
+        inundatedSigRef.current = sig;
       }
+      const prev = map.getLayer(INUNDATED_BUILDINGS_LAYER);
+      if (prev && prev.type !== "fill") map.removeLayer(INUNDATED_BUILDINGS_LAYER); // pre-glass extrusion version
       if (!map.getLayer(INUNDATED_BUILDINGS_LAYER)) {
+        // Flood-tier footprints at ground level, seen *through* the 0.48 glass extrusions (an opaque same-footprint
+        // extrusion z-fights the OSM building and buried everything). Same 13→14 fade as the skyline: no pop-in.
         map.addLayer({
           id: INUNDATED_BUILDINGS_LAYER,
-          type: "fill-extrusion",
+          type: "fill",
           source: INUNDATED_BUILDINGS_SOURCE,
+          minzoom: BUILDINGS_MINZOOM,
           paint: {
-            "fill-extrusion-color": ["case", [">", ["get", "flood_depth"], 0.5], "#dc2626", "#f59e0b"],
-            "fill-extrusion-height": ["get", "render_height"],
-            "fill-extrusion-base": ["get", "render_min_height"],
-            "fill-extrusion-opacity": 0.92,
+            "fill-color": ["step", ["get", "flood_depth"], "#a16207", ROAD_CLOSURE_M, "#d97706", 0.5, "#e11d48"],
+            "fill-opacity": ["interpolate", ["linear"], ["zoom"], BUILDINGS_MINZOOM, 0, BUILDINGS_FULLZOOM, 0.4],
+            "fill-outline-color": "rgba(9,13,22,0.6)",
           },
         });
       }
-      map.setLayoutProperty(INUNDATED_BUILDINGS_LAYER, "visibility", features.length ? "visible" : "none");
+      const vis = features.length ? "visible" : "none";
+      if (map.getLayoutProperty(INUNDATED_BUILDINGS_LAYER, "visibility") !== vis) {
+        map.setLayoutProperty(INUNDATED_BUILDINGS_LAYER, "visibility", vis);
+      }
+      raiseOverlaysAboveWeather(map);
     };
-    if (map.isStyleLoaded()) apply();
-    else map.once("idle", apply);
+    let cancelled = false;
+    void waitForStyle(map)
+      .then(() => {
+        if (!cancelled) apply();
+      })
+      .catch(() => undefined);
+    const onIdle = () => {
+      if (!cancelled && is3d) apply();
+    };
+    if (is3d) map.on("idle", onIdle);
+    return () => {
+      cancelled = true;
+      map.off("idle", onIdle);
+    };
   }, [is3d, cells, frameIdx]);
 
   // Dual-line chokepoints: dark casing + amber/crimson centerline (≥0.30 m only)
@@ -1345,6 +1518,7 @@ export function MapCanvas({
             id: COMPROMISED_ROADS_CASING,
             type: "line",
             source: COMPROMISED_ROADS_SOURCE,
+            minzoom: LOCAL_MINZOOM,
             layout: { "line-cap": "round", "line-join": "round", visibility: "visible" },
             paint: {
               "line-width": casingW,
@@ -1359,6 +1533,7 @@ export function MapCanvas({
             id: COMPROMISED_ROADS_LAYER,
             type: "line",
             source: COMPROMISED_ROADS_SOURCE,
+            minzoom: LOCAL_MINZOOM,
             layout: { "line-cap": "round", "line-join": "round", visibility: "visible" },
             paint: {
               "line-width": coreW,
@@ -1377,109 +1552,161 @@ export function MapCanvas({
         const vis = roads.length ? "visible" : "none";
         map.setLayoutProperty(COMPROMISED_ROADS_CASING, "visibility", vis);
         map.setLayoutProperty(COMPROMISED_ROADS_LAYER, "visibility", vis);
-        map.setPaintProperty(COMPROMISED_ROADS_CASING, "line-width", casingW);
-        map.setPaintProperty(COMPROMISED_ROADS_CASING, "line-color", OVERLAY_HALO);
-        map.setPaintProperty(COMPROMISED_ROADS_LAYER, "line-width", coreW);
-        map.setPaintProperty(COMPROMISED_ROADS_LAYER, "line-color", [
-          "match",
-          ["get", "severity"],
-          "crimson",
-          ROAD_CRIMSON,
-          ROAD_AMBER,
-        ]);
-        raiseOverlaysAboveWeather(map);
-        if (in3d && map.getLayer(OSM_BUILDINGS_LAYER_ID)) {
-          try {
-            map.moveLayer(COMPROMISED_ROADS_CASING, OSM_BUILDINGS_LAYER_ID);
-            map.moveLayer(COMPROMISED_ROADS_LAYER, OSM_BUILDINGS_LAYER_ID);
-          } catch {
-            /* style race */
-          }
-          enforceGroundPlaneOcclusion(map);
+        if (map.getPaintProperty(COMPROMISED_ROADS_CASING, "line-width") !== casingW) {
+          map.setPaintProperty(COMPROMISED_ROADS_CASING, "line-width", casingW);
+          map.setPaintProperty(COMPROMISED_ROADS_LAYER, "line-width", coreW);
         }
+        // One idempotent stack (arterials are already below labels + glass skyline in it): no per-tick moveLayer.
+        raiseOverlaysAboveWeather(map);
       } catch {
         /* style race */
       }
     };
-    if (map.isStyleLoaded()) apply();
-    else map.once("idle", apply);
+    let cancelled = false;
+    void waitForStyle(map)
+      .then(() => {
+        if (!cancelled) apply();
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [assets, frameIdx, dryClear, viewMode]);
 
-  // Compromised assets (cyan/amber/crimson cores with #090d16 halos) + pulsing rings on the top breaches.
+  // Compromised assets, decision-grade hierarchy (all updated in place with setData — no layer teardown per tick):
+  //   zoom < 9.5        nothing local (CONUS / regional weather stays clean)
+  //   9.5 – 12.5        translucent risk clusters "count · max depth" + small singletons + Top-8 breach pulses
+  //   ≥ 12.5            critical lifelines only (hospital / substation / subway / tunnel-bridge approach) with
+  //                     icons + severity rings; every compromised asset only with "Show all"
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const breachIds = new Set(topBreaches.map((a) => a.id));
-    const compromised = dryClear
-      ? []
-      : (assets || []).filter(
-          (a) =>
-            INFRA_TYPES.has((a.type || "").toLowerCase()) &&
-            a.lon != null &&
-            a.lat != null &&
-            hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx) >= ASSET_THRESHOLD_M,
-        );
-    const fc = {
+    const pts = dryClear ? [] : compromisedPoints(assets, frameIdx);
+    const toFeature = (p: CompromisedPoint) => ({
+      type: "Feature" as const,
+      geometry: { type: "Point" as const, coordinates: [p.lon, p.lat] },
+      properties: { id: p.id, name: p.name, depth_m: p.depth, severity: p.severity, kind: p.kind },
+    });
+    const clusterFc = { type: "FeatureCollection" as const, features: pts.map(toFeature) };
+    const pointFc = {
       type: "FeatureCollection" as const,
-      features: compromised.map((a) => {
-        const d = hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx);
-        return {
-          type: "Feature" as const,
-          geometry: { type: "Point" as const, coordinates: [Number(a.lon), Number(a.lat)] },
-          properties: {
-            id: a.id,
-            name: a.name,
-            depth_m: d,
-            severity: d > 0.5 ? "crimson" : d >= ROAD_CLOSURE_M ? "amber" : "cyan",
-            breach: breachIds.has(a.id) ? 1 : 0,
-          },
-        };
-      }),
+      features: pts.filter((p) => showAllAssets || p.kind !== "other").map(toFeature),
     };
-    const sevColor: maplibregl.ExpressionSpecification = [
-      "match",
-      ["get", "severity"],
-      "crimson",
-      ROAD_CRIMSON,
-      "amber",
-      ROAD_AMBER,
-      ASSET_CYAN,
-    ];
     const apply = () => {
       try {
-        if (!map.getSource(COMPROMISED_ASSETS_SOURCE)) {
-          map.addSource(COMPROMISED_ASSETS_SOURCE, { type: "geojson", data: fc });
+        ensureLifelineIcons(map);
+        if (!map.getSource(COMPROMISED_CLUSTER_SOURCE)) {
+          map.addSource(COMPROMISED_CLUSTER_SOURCE, {
+            type: "geojson",
+            data: clusterFc,
+            cluster: true,
+            clusterRadius: 46,
+            clusterMaxZoom: 14,
+            clusterProperties: { max_depth: ["max", ["get", "depth_m"]] },
+          });
         } else {
-          (map.getSource(COMPROMISED_ASSETS_SOURCE) as maplibregl.GeoJSONSource).setData(fc);
+          (map.getSource(COMPROMISED_CLUSTER_SOURCE) as maplibregl.GeoJSONSource).setData(clusterFc);
+        }
+        if (!map.getSource(COMPROMISED_ASSETS_SOURCE)) {
+          map.addSource(COMPROMISED_ASSETS_SOURCE, { type: "geojson", data: pointFc });
+        } else {
+          (map.getSource(COMPROMISED_ASSETS_SOURCE) as maplibregl.GeoJSONSource).setData(pointFc);
+        }
+        const sev = (depthExpr: maplibregl.ExpressionSpecification): maplibregl.ExpressionSpecification => [
+          "step",
+          depthExpr,
+          ASSET_CYAN,
+          ROAD_CLOSURE_M,
+          ROAD_AMBER,
+          0.5,
+          ROAD_CRIMSON,
+        ];
+        if (!map.getLayer(COMPROMISED_CLUSTERS)) {
+          map.addLayer({
+            id: COMPROMISED_CLUSTERS,
+            type: "circle",
+            source: COMPROMISED_CLUSTER_SOURCE,
+            minzoom: LOCAL_MINZOOM,
+            maxzoom: STREET_MINZOOM,
+            filter: ["has", "point_count"],
+            paint: {
+              "circle-radius": ["step", ["get", "point_count"], 13, 10, 17, 50, 22, 150, 28],
+              "circle-color": sev(["get", "max_depth"]),
+              "circle-opacity": 0.22,
+              "circle-stroke-color": sev(["get", "max_depth"]),
+              "circle-stroke-width": 1.5,
+              "circle-stroke-opacity": 0.85,
+            },
+          });
+        }
+        if (!map.getLayer(COMPROMISED_CLUSTER_BADGE)) {
+          map.addLayer({
+            id: COMPROMISED_CLUSTER_BADGE,
+            type: "symbol",
+            source: COMPROMISED_CLUSTER_SOURCE,
+            minzoom: LOCAL_MINZOOM,
+            maxzoom: STREET_MINZOOM,
+            filter: ["has", "point_count"],
+            layout: {
+              "text-field": [
+                "concat",
+                ["to-string", ["get", "point_count"]],
+                " · ",
+                ["number-format", ["get", "max_depth"], { "max-fraction-digits": 1, "min-fraction-digits": 1 }],
+                "m",
+              ],
+              "text-font": ["Noto Sans Regular"],
+              "text-size": 11,
+              "text-allow-overlap": true,
+              "text-ignore-placement": true,
+            },
+            paint: { "text-color": "#f8fafc", "text-halo-color": OVERLAY_HALO, "text-halo-width": 1.4 },
+          });
+        }
+        if (!map.getLayer(COMPROMISED_CLUSTER_SINGLE)) {
+          map.addLayer({
+            id: COMPROMISED_CLUSTER_SINGLE,
+            type: "circle",
+            source: COMPROMISED_CLUSTER_SOURCE,
+            minzoom: LOCAL_MINZOOM,
+            maxzoom: STREET_MINZOOM,
+            filter: ["!", ["has", "point_count"]],
+            paint: {
+              "circle-radius": 3,
+              "circle-color": sev(["get", "depth_m"]),
+              "circle-opacity": 0.75,
+            },
+          });
         }
         if (!map.getLayer(COMPROMISED_ASSETS_HALO)) {
           map.addLayer({
             id: COMPROMISED_ASSETS_HALO,
             type: "circle",
             source: COMPROMISED_ASSETS_SOURCE,
+            minzoom: STREET_MINZOOM,
             paint: {
-              "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 5, 13, 9, 16, 12],
-              "circle-color": OVERLAY_HALO,
-              "circle-opacity": 0.95,
+              "circle-radius": ["case", ["==", ["get", "kind"], "other"], 4, 12],
+              "circle-color": ["case", ["==", ["get", "kind"], "other"], sev(["get", "depth_m"]), OVERLAY_HALO],
+              "circle-opacity": ["case", ["==", ["get", "kind"], "other"], 0.7, 0.88],
+              "circle-stroke-color": sev(["get", "depth_m"]),
+              "circle-stroke-width": ["case", ["==", ["get", "kind"], "other"], 0, 2],
+              "circle-stroke-opacity": 0.9,
             },
           });
         }
-        if (!map.getLayer(COMPROMISED_ASSETS_CORE)) {
+        if (!map.getLayer(LIFELINE_ICONS)) {
           map.addLayer({
-            id: COMPROMISED_ASSETS_CORE,
-            type: "circle",
+            id: LIFELINE_ICONS,
+            type: "symbol",
             source: COMPROMISED_ASSETS_SOURCE,
-            paint: {
-              "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 3, 13, 6, 16, 8],
-              "circle-color": sevColor,
-              "circle-stroke-color": "#f8fafc",
-              "circle-stroke-width": ["case", ["==", ["get", "breach"], 1], 1.25, 0],
+            minzoom: STREET_MINZOOM,
+            filter: ["!=", ["get", "kind"], "other"],
+            layout: {
+              "icon-image": ["concat", "lifeline-", ["get", "kind"]],
+              "icon-allow-overlap": true,
+              "icon-ignore-placement": true,
             },
           });
-        }
-        const vis = compromised.length ? "visible" : "none";
-        for (const id of [COMPROMISED_ASSETS_HALO, COMPROMISED_ASSETS_CORE]) {
-          map.setLayoutProperty(id, "visibility", vis);
         }
         raiseOverlaysAboveWeather(map);
       } catch (e) {
@@ -1495,31 +1722,62 @@ export function MapCanvas({
     return () => {
       cancelled = true;
     };
-  }, [assets, frameIdx, dryClear, topBreaches]);
+  }, [assets, frameIdx, dryClear, showAllAssets]);
 
-  // Pulsing rings on the top breaches: DOM markers animated by CSS (no per-frame style mutation).
-  const breachMarkersRef = useRef<maplibregl.Marker[]>([]);
+  // Top-8 breach pulses: DOM markers keyed by asset id and updated in place (re-creating them every tick restarted
+  // the CSS animation = strobing). Hidden below LOCAL_MINZOOM via the container's zoom class.
+  const breachMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   useEffect(() => {
     const map = mapRef.current;
-    for (const m of breachMarkersRef.current) m.remove();
-    breachMarkersRef.current = [];
-    if (!map || dryClear) return;
-    for (const a of topBreaches) {
-      if (a.lon == null || a.lat == null) continue;
-      const d = hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx);
-      const el = document.createElement("div");
-      el.className = "breach-pulse";
-      el.style.setProperty("--breach-color", d > 0.5 ? ROAD_CRIMSON : d >= ROAD_CLOSURE_M ? ROAD_AMBER : ASSET_CYAN);
-      el.title = `${a.name || a.id} · ${d.toFixed(2)} m`;
-      breachMarkersRef.current.push(
-        new maplibregl.Marker({ element: el, pitchAlignment: "map" }).setLngLat([Number(a.lon), Number(a.lat)]).addTo(map),
-      );
+    const live = breachMarkersRef.current;
+    const want = new Map<string, ClassifiedAsset>();
+    if (map && !dryClear) for (const a of topBreaches) if (a.lon != null && a.lat != null) want.set(a.id, a);
+    for (const [id, m] of live) {
+      if (!want.has(id)) {
+        m.remove();
+        live.delete(id);
+      }
     }
-    return () => {
-      for (const m of breachMarkersRef.current) m.remove();
-      breachMarkersRef.current = [];
-    };
+    for (const [id, a] of want) {
+      const d = hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx);
+      const color = d > 0.5 ? ROAD_CRIMSON : d >= ROAD_CLOSURE_M ? ROAD_AMBER : ASSET_CYAN;
+      let m = live.get(id);
+      if (!m) {
+        const el = document.createElement("div");
+        el.className = "breach-pulse";
+        el.dataset.assetId = id;
+        m = new maplibregl.Marker({ element: el, pitchAlignment: "map" })
+          .setLngLat([Number(a.lon), Number(a.lat)]) // ClassifiedAsset lon/lat → MapLibre [lng, lat]
+          .addTo(map!);
+        live.set(id, m);
+      }
+      const el = m.getElement();
+      if (el.style.getPropertyValue("--breach-color") !== color) el.style.setProperty("--breach-color", color);
+      el.title = `${a.name || a.id} · ${d.toFixed(2)} m`;
+    }
   }, [topBreaches, frameIdx, dryClear]);
+  useEffect(
+    () => () => {
+      for (const m of breachMarkersRef.current.values()) m.remove();
+      breachMarkersRef.current.clear();
+    },
+    [],
+  );
+
+  // Zoom class on the map container: CSS hides local DOM overlays (breach pulses) at national/regional zoom.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const sync = () => {
+      const local = map.getZoom() >= LOCAL_MINZOOM;
+      map.getContainer().classList.toggle("map-zoom-national", !local);
+    };
+    sync();
+    map.on("zoom", sync);
+    return () => {
+      map.off("zoom", sync);
+    };
+  }, []);
 
   const layerBtns: { id: MapLayerId; label: string }[] = [
     { id: "flood", label: "Flood Depth" },
@@ -1576,6 +1834,7 @@ export function MapCanvas({
             Compromised @ {isLive ? `+${stepMinutes}m` : `+${stepMinutes}m`}
           </p>
           <p>Top breaches {dryClear ? 0 : topBreaches.length}</p>
+          <p data-testid="compromised-assets-count">Compromised assets {compromisedCount}</p>
           <p>
             Flooded arterials{" "}
             {dryClear
@@ -1591,6 +1850,16 @@ export function MapCanvas({
           <p className="text-slate-500" data-testid="reports-311-count">
             311 reports {reports311.length}
           </p>
+          <button
+            type="button"
+            className={`pointer-events-auto mt-1 rounded border px-1.5 py-0.5 text-[9px] ${showAllAssets ? "border-cyan-400/60 text-cyan-200" : "border-slate-600 text-slate-400"}`}
+            aria-pressed={showAllAssets}
+            data-testid="show-all-assets"
+            title="Street zoom (≥ 12.5) shows only critical lifelines by default"
+            onClick={() => setShowAllAssets((v) => !v)}
+          >
+            {showAllAssets ? "Lifelines only" : `Show all ${compromisedCount} assets`}
+          </button>
         </div>
       </div>
 

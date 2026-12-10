@@ -63,8 +63,9 @@ body,
 }
 /* Top-breach pulse: DOM marker + CSS animation, so the MapLibre style is never mutated per frame
    (per-frame setPaintProperty fires "styledata" continuously and the map never reaches "idle"). */
+/* No `position` here: MapLibre's .maplibregl-marker is position:absolute (the containing block for the rings).
+   Setting position:relative put the 8 markers back in normal flow → stacked 14 px apart = a vertical line. */
 .breach-pulse {
-  position: relative;
   width: 14px;
   height: 14px;
   pointer-events: none;
@@ -89,4 +90,9 @@ body,
 @media (prefers-reduced-motion: reduce) {
   .breach-pulse::before { animation: none; transform: scale(1.6); opacity: 0.9; }
   .breach-pulse::after { display: none; }
+}
+
+/* National / regional zoom (< 9.5): local DOM overlays hidden so the CONUS weather view stays clean. */
+.map-zoom-national .breach-pulse {
+  display: none;
 }

@@ -611,6 +611,54 @@ def _nx_graph(n_nodes: int, edges: list[dict[str, Any]]) -> nx.DiGraph:
     return g
 
 
+def explain_unreachable(
+    edges: list[dict[str, Any]],
+    n_nodes: int,
+    depot_indices: list[int],
+    target_index: int,
+) -> dict[str, Any]:
+    """Why a node is cut off: the flooded segments on its best *dry* depot path + its graph access degree.
+
+    The dry path is what the vehicle would normally drive; every blocked edge on it is a reason it can't now.
+    ``single_access`` flags leaf nodes of the arterial graph (one road in/out), where one flooded edge isolates
+    the node even if real side streets might still reach it.
+    """
+    g = nx.DiGraph()
+    g.add_nodes_from(range(n_nodes))
+    for e in edges:
+        g.add_edge(int(e["u_index"]), int(e["v_index"]), weight=float(e["t_dry_min"]), edge=e)
+    neighbours = set(g.predecessors(target_index)) | set(g.successors(target_index))
+    best: list[int] | None = None
+    best_len = math.inf
+    for d in depot_indices:
+        try:
+            length, path = nx.single_source_dijkstra(g, d, target_index, weight="weight")
+        except nx.NetworkXNoPath:
+            continue
+        if length < best_len:
+            best, best_len = path, length
+    blocking: list[dict[str, Any]] = []
+    if best:
+        for u, v in zip(best[:-1], best[1:]):
+            e = g.edges[u, v]["edge"]
+            if e.get("blocked"):
+                blocking.append({"name": e["name"], "edge_id": e["id"], "depth_m": round(float(e["depth_m"]), 3)})
+    blocking.sort(key=lambda r: -r["depth_m"])
+    access = {}
+    for u, v, data in list(g.in_edges(target_index, data=True)) + list(g.out_edges(target_index, data=True)):
+        e = data["edge"]
+        cur = access.get(e["name"])
+        if cur is None or float(e["depth_m"]) > cur["depth_m"]:
+            access[e["name"]] = {"name": e["name"], "depth_m": round(float(e["depth_m"]), 3), "blocked": bool(e.get("blocked"))}
+    return {
+        "blocking_segments": blocking,
+        "access_edges": sorted(access.values(), key=lambda r: -r["depth_m"]),
+        "access_degree": len(neighbours),
+        "single_access": len(neighbours) <= 1,
+        "dry_path_min": round(best_len, 1) if best else None,
+    }
+
+
 def _nx_path(g: nx.DiGraph, source: int, target: int) -> list[int]:
     if source == target:
         return [source]
@@ -1154,12 +1202,16 @@ def _solve_one(
             feasible_orders.append(o)
         else:
             node = id_to_node[oid]
+            why = explain_unreachable(
+                edges, len(nodes), [id_to_node[d]["index"] for d in DEPOT_IDS], int(node["index"])
+            )
             infeasible.append(
                 {
                     "id": oid,
                     "name": node["name"],
                     "kind": node["kind"],
                     "reason": f"every depot path is flood-blocked at h >= {VEHICLE_H_MAX[vehicle_type]:.2f} m",
+                    **why,
                 }
             )
 

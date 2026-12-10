@@ -22,8 +22,8 @@ def _legacy_offline_cosmos(monkeypatch):
     monkeypatch.setenv("COSMOS_ALLOW_SYNTHETIC", "1")
     monkeypatch.setenv("COSMOS_ALLOW_MOCK", "1")
 
-def test_cache_schema_is_v4() -> None:
-    assert CACHE_SCHEMA_VERSION == "cache_v4"
+def test_cache_schema_is_v5() -> None:
+    assert CACHE_SCHEMA_VERSION == "cache_v5"
 
 
 def test_reject_studio_anchor_blue_suit() -> None:

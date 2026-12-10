@@ -507,8 +507,20 @@ export interface RoutingOptimizeResult {
   segments_flooded_over_0_30m?: number;
   blocked_corridors?: { name: string; depth_m: number }[];
   rerouted_orders?: { id: string; name: string }[];
-  infeasible_orders?: { id: string; name: string; reason?: string }[];
+  infeasible_orders?: {
+    id: string;
+    name: string;
+    kind?: string;
+    reason?: string;
+    blocking_segments?: { name: string; edge_id: string; depth_m: number }[];
+    access_edges?: { name: string; depth_m: number; blocked: boolean }[];
+    access_degree?: number;
+    single_access?: boolean;
+    dry_path_min?: number | null;
+  }[];
   hospitals_reachable_pct?: number;
+  n_nodes?: number;
+  n_edges?: number;
   impact_summary: string;
   routes: DispatchRoute[];
   gpu_error?: string | null;

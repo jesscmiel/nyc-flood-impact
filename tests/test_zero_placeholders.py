@@ -329,3 +329,70 @@ def test_block_scene_never_serves_synthetic_buildings() -> None:
     d = _client().get("/api/block", params={"lon": -73.989, "lat": 40.674, "hour": 14}).json()
     assert "synthetic" not in str(d.get("source")) and not str(d.get("source")).endswith("+fill")
     assert not any(str(b.get("bin", "")).startswith("SYN") for b in d.get("buildings") or [])
+
+
+# ── cuOpt: why a hospital is unreachable, and the swift-water truck reaches it ─────
+def test_coney_island_unreachable_for_ambulance_explained_and_reached_by_swift_water() -> None:
+    c = _client()
+    amb = c.post("/api/routing/optimize", json={"event_id": "ida_2021", "step": 84, "vehicle_type": "ambulance"}).json()
+    swift = c.post(
+        "/api/routing/optimize", json={"event_id": "ida_2021", "step": 84, "vehicle_type": "swift_water_truck"}
+    ).json()
+    coney = [o for o in amb["infeasible_orders"] if o["name"] == "Coney Island Hospital"]
+    assert coney, "Coney Island Hospital expected cut off at h >= 0.25 m at T+14h"
+    o = coney[0]
+    assert o["single_access"] is True and o["access_degree"] == 1
+    access = {e["name"]: e for e in o["access_edges"]}
+    assert access["Ocean Pkwy"]["blocked"] and 0.25 <= access["Ocean Pkwy"]["depth_m"] < 0.65
+    assert o["blocking_segments"] and all(s["depth_m"] >= 0.25 for s in o["blocking_segments"])
+    assert "Coney Island Hospital" not in {x["name"] for x in swift["infeasible_orders"]}
+    assert swift["hospitals_reachable_pct"] > amb["hospitals_reachable_pct"]
+
+
+# ── Cosmos: classification wins over the VLM's free text ───────────────────────
+def test_rejected_frame_cards_never_show_a_flood_hazard() -> None:
+    from vision.cosmos_transit_monitor import reconcile_frame_cards
+
+    cards = {"safety_hazard": {"summary": "A flooded area with water"}, "water": {"surface_coverage_pct": 40.0}}
+    out = reconcile_frame_cards(cards, {"scene_summary": "anchor in a studio"}, rejected=True, depth=0.0,
+                                hazard="REJECTED_NON_STREET", bboxes=[])
+    assert out["safety_hazard"]["summary"] == "None — non-street frame"
+    assert out["water"]["surface_coverage_pct"] == 0.0 and out["scene"]["model_description"] == "anchor in a studio"
+
+
+def test_flooded_frame_coverage_is_never_zero_when_a_water_box_exists() -> None:
+    from vision.cosmos_transit_monitor import reconcile_frame_cards
+
+    box = {"label": "standing_water", "coord_space": "norm01", "ymin": 0.5, "xmin": 0.2, "ymax": 0.8, "xmax": 0.7}
+    out = reconcile_frame_cards({"water": {"surface_coverage_pct": 0.0}}, {}, rejected=False, depth=0.49,
+                                hazard="ROUTE_IMPASSABLE", bboxes=[box])
+    assert out["water"]["surface_coverage_pct"] == 15.0 and out["water"]["coverage_source"] == "vlm_water_bbox_area"
+    assert out["safety_hazard"]["transit_route_passability"] == "IMPASSABLE"
+
+
+def test_map_graphics_are_rejected_and_vlm_coverage_is_used() -> None:
+    from vision.cosmos_reason2_vlm import normalize_vlm_frame_result
+
+    m = normalize_vlm_frame_result({
+        "is_outdoor_street_or_transit_infrastructure": True, "floodwater_visible_on_ground": True,
+        "estimated_water_depth_m": 0.08, "scene_summary": "A map of New York City shows flooding in Hell's Kitchen",
+    })
+    assert m["status"] == "REJECTED_NON_STREET"
+    ok = normalize_vlm_frame_result({
+        "is_outdoor_street_or_transit_infrastructure": True, "floodwater_visible_on_ground": True,
+        "estimated_water_depth_m": 0.49, "water_surface_fraction": 0.31,
+        "water_bbox_norm": [0.30, 0.1, 0.9, 0.9], "scene_summary": "Flooded avenue at night",
+    })
+    assert ok["status"] == "OK" and ok["surface_coverage_pct"] == 31.0 and ok["water_bbox_norm"] == [0.3, 0.1, 0.9, 0.9]
+
+
+def test_annotated_frame_differs_from_raw_for_flood_and_rejected() -> None:
+    from vision.cosmos_transit_monitor import annotate_frame_rgb
+
+    rgb = np.full((360, 640, 3), 90, dtype=np.uint8)
+    box = {"label": "standing_water", "coord_space": "norm01", "ymin": 0.5, "xmin": 0.2, "ymax": 0.8, "xmax": 0.7}
+    flood = annotate_frame_rgb(rgb, depth_m=0.49, confidence=0.9, bboxes=[box], hazard="ROUTE_IMPASSABLE")
+    rej = annotate_frame_rgb(rgb, depth_m=0.0, confidence=0.0, bboxes=[], hazard="REJECTED_NON_STREET")
+    zone = flood[200:280, 200:420].astype(int)
+    assert zone[..., 2].mean() > 90 + 20  # cyan water-zone tint inside the box
+    assert rej.mean() < rgb.mean() * 0.8  # rejected frames are dimmed, never painted with water

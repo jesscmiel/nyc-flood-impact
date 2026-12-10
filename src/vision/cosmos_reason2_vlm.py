@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 COSMOS_REASON2_ID = "nvidia/Cosmos-Reason2-2B"
-CACHE_SCHEMA_VERSION = "cache_v4"
+CACHE_SCHEMA_VERSION = "cache_v5"
 
 _VLM_LOCK = threading.Lock()
 _VLM_BUNDLE: dict[str, Any] | None = None
@@ -25,13 +25,17 @@ _FRAME_JSON_SCHEMA_HINT = (
     "Return ONLY a JSON object with keys:\n"
     '  is_outdoor_street_or_transit_infrastructure: bool\n'
     "  is_tv_studio_or_vehicle_interior_or_anchor_closeup: bool\n"
+    "  is_map_chart_graphic_or_screen: bool\n"
     "  floodwater_visible_on_ground: bool\n"
     "  estimated_water_depth_m: float\n"
+    "  water_surface_fraction: float (0-1 share of the image covered by floodwater)\n"
     "  water_bbox_norm: [ymin, xmin, ymax, xmax] or null "
     "(normalized 0-1; when floodwater is on the ground outdoors, ALWAYS return a "
     "bbox with ymin >= 0.45 and ymax <= 0.78 covering the roadway water)\n"
     "  scene_summary: short string\n"
-    "Rules: TV studio anchors, newsroom desks, vehicle cabins, reporter "
+    "Rules: maps, charts, infographics, weather graphics and screenshots are NOT "
+    "camera footage — set is_map_chart_graphic_or_screen=true. "
+    "TV studio anchors, newsroom desks, vehicle cabins, reporter "
     "head-and-shoulders close-ups are NOT outdoor street — set "
     "is_tv_studio_or_vehicle_interior_or_anchor_closeup=true and "
     "floodwater_visible_on_ground=false for those. Only set "
@@ -271,6 +275,13 @@ def infer_frame_flood_json(rgb: np.ndarray) -> dict[str, Any]:
     return normalize_vlm_frame_result(parsed, raw_text=text, model_id=bundle["model_id"])
 
 
+_GRAPHIC_RE = re.compile(
+    r"\b(a|an|the)\s+(map|chart|graph|infographic|diagram|screenshot|weather graphic)\b"
+    r"|\bmap of\b|\binfographic\b|\bbar chart\b",
+    re.IGNORECASE,
+)
+
+
 def normalize_vlm_frame_result(
     parsed: dict[str, Any],
     *,
@@ -279,7 +290,11 @@ def normalize_vlm_frame_result(
 ) -> dict[str, Any]:
     """Normalize VLM JSON + apply hard rejection / bbox validity rules."""
     outdoor = bool(parsed.get("is_outdoor_street_or_transit_infrastructure"))
-    indoor = bool(parsed.get("is_tv_studio_or_vehicle_interior_or_anchor_closeup"))
+    graphic = bool(parsed.get("is_map_chart_graphic_or_screen")) or bool(
+        _GRAPHIC_RE.search(str(parsed.get("scene_summary") or ""))
+    )
+    # A map / chart / infographic is not camera footage of a street, whatever the model's other flags say.
+    indoor = bool(parsed.get("is_tv_studio_or_vehicle_interior_or_anchor_closeup")) or graphic
     flood = bool(parsed.get("floodwater_visible_on_ground"))
     try:
         depth = float(parsed.get("estimated_water_depth_m") or 0.0)
@@ -292,8 +307,9 @@ def normalize_vlm_frame_result(
     if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
         try:
             ymin, xmin, ymax, xmax = [float(x) for x in bbox]
-            if ymin >= 0.45 and ymax <= 0.78 and xmin >= 0.0 and xmax <= 1.0 and ymax > ymin and xmax > xmin:
-                valid_bbox = [ymin, xmin, ymax, xmax]
+            # In-frame box that reaches the ground half of the image (a box wholly in the sky is not street water).
+            if 0.0 <= ymin < ymax <= 1.0 and 0.0 <= xmin < xmax <= 1.0 and ymax >= 0.45:
+                valid_bbox = [round(max(ymin, 0.0), 3), round(xmin, 3), round(ymax, 3), round(xmax, 3)]
         except (TypeError, ValueError):
             valid_bbox = None
 
@@ -365,11 +381,18 @@ def normalize_vlm_frame_result(
             "water": {"surface_coverage_pct": 0.0, "estimated_depth_m": 0.0, "estimated_depth_in": 0.0},
         }
 
-    # Valid outdoor flood
-    coverage = 0.0
-    if valid_bbox is not None:
+    # Valid outdoor flood. Coverage: the VLM's own water fraction when it gives one, else the water box's share
+    # of the frame (no fudge factor). ``coverage_source`` says which.
+    coverage, coverage_source = 0.0, "none"
+    try:
+        vlm_frac = float(parsed.get("water_surface_fraction"))
+    except (TypeError, ValueError):
+        vlm_frac = float("nan")
+    if vlm_frac == vlm_frac and 0.0 < vlm_frac <= 1.0:
+        coverage, coverage_source = vlm_frac * 100.0, "vlm_water_surface_fraction"
+    elif valid_bbox is not None:
         ymin, xmin, ymax, xmax = valid_bbox
-        coverage = max(0.0, min(100.0, (ymax - ymin) * (xmax - xmin) * 100.0 * 2.5))
+        coverage, coverage_source = (ymax - ymin) * (xmax - xmin) * 100.0, "vlm_water_bbox_area"
     boxes = []
     if valid_bbox is not None:
         ymin, xmin, ymax, xmax = valid_bbox
@@ -399,7 +422,8 @@ def normalize_vlm_frame_result(
         "scene_summary": str(parsed.get("scene_summary") or "Outdoor street floodwater"),
         "detections": boxes,
         "bboxes": boxes,
-        "surface_coverage_pct": coverage,
+        "surface_coverage_pct": round(coverage, 1),
+        "coverage_source": coverage_source,
         "water_frac": coverage / 100.0,
         "confidence": 0.9,
         "indoor_cutaway": False,
@@ -417,6 +441,7 @@ def normalize_vlm_frame_result(
         },
         "water": {
             "surface_coverage_pct": round(coverage, 1),
+            "coverage_source": coverage_source,
             "estimated_depth_m": round(depth, 3),
             "estimated_depth_in": round(depth * 39.3701, 1),
             "water_bbox_norm": valid_bbox,

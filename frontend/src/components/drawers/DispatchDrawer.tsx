@@ -152,9 +152,34 @@ export function DispatchDrawer({
               {result.detour_delay_min.toFixed(1)} min · {result.blocked_segments_count} blocked segments
             </p>
             {result.infeasible_orders?.length ? (
-              <p className="text-amber-300">
-                Unreachable: {result.infeasible_orders.map((o) => o.name).join(", ")}
-              </p>
+              <div className="space-y-1" data-testid="unreachable-list">
+                <p className="text-amber-300">Unreachable ({result.infeasible_orders.length})</p>
+                {result.infeasible_orders.map((o) => {
+                  const access = (o.access_edges || []).filter((e) => e.blocked);
+                  const corridor = (o.blocking_segments || []).slice(0, 2);
+                  return (
+                    <div key={o.id} className="rounded border border-amber-500/30 bg-amber-500/5 px-2 py-1">
+                      <p className="text-slate-100">{o.name}</p>
+                      {access.length ? (
+                        <p className="text-amber-200">
+                          {o.single_access ? "Only access" : "Access"} cut:{" "}
+                          {access.map((e) => `${e.name} ${e.depth_m.toFixed(2)} m`).join(", ")}
+                        </p>
+                      ) : null}
+                      {corridor.length ? (
+                        <p className="text-slate-400">
+                          Deepest on usual route: {corridor.map((e) => `${e.name} ${e.depth_m.toFixed(2)} m`).join(", ")}
+                        </p>
+                      ) : null}
+                      {o.single_access ? (
+                        <p className="text-slate-500">
+                          Single-access node in the {result.n_nodes ?? ""}-node arterial graph (side streets not modelled)
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
             ) : null}
             <ul className="space-y-1 text-slate-300">
               {result.routes.map((route) => (

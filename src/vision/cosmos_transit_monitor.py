@@ -33,7 +33,7 @@ PREVIEW_DIR = REPO_ROOT / "outputs" / "cache" / "cosmos_previews"
 VIDEO_CACHE_DIR = REPO_ROOT / "outputs" / "cache" / "cosmos_videos"
 ANALYSIS_CACHE_DIR = REPO_ROOT / "outputs" / "cache" / "cosmos"
 # Bust stale blue-pixel / hardcoded-scene caches — real Cosmos-Reason2-2B only
-CACHE_SCHEMA_VERSION = "cache_v4"
+CACHE_SCHEMA_VERSION = "cache_v5"
 
 HazardClass = Literal[
     "CLEAR",
@@ -1753,6 +1753,101 @@ def build_structured_frame_cards(
     }
 
 
+def reconcile_frame_cards(
+    cards: dict[str, Any],
+    an: dict[str, Any],
+    *,
+    rejected: bool,
+    depth: float,
+    hazard: str,
+    bboxes: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Make the drawer cards agree with the frame's final classification.
+
+    The VLM's free-text cards can contradict the hard rules (e.g. a studio frame whose ``safety_hazard.summary``
+    reads "A flooded area with water", or a 0.59 m frame with 0 % coverage). The classification wins.
+    """
+    out = dict(cards)
+    if rejected:
+        desc = str(an.get("scene_summary") or (an.get("scene") or {}).get("summary") or "")
+        out["scene"] = {
+            "status": "REJECTED_NON_STREET",
+            "summary": "Non-street frame (studio / cabin / map / graphic) — not used for flood depth",
+            "model_description": desc,
+            "frame_type": "rejected_non_street",
+        }
+        out["water"] = {"surface_coverage_pct": 0.0, "estimated_depth_m": 0.0, "estimated_depth_in": 0.0}
+        out["safety_hazard"] = {
+            "summary": "None — non-street frame",
+            "hazard_class": "REJECTED_NON_STREET",
+            "transit_route_passability": "N/A",
+            "vehicle_stall_risk": False,
+            "pedestrian_slip_risk": False,
+        }
+        out["mechanism"] = {"root_cause": "N/A — rejected non-street frame", "contributing_factors": [], "confidence": 0.0}
+        out["passability"] = "PASSABLE"
+        return out
+    passability = _passability_for_depth(depth)
+    water = dict(out.get("water") or {})
+    cov = float(water.get("surface_coverage_pct") or an.get("surface_coverage_pct") or 0.0)
+    src = water.get("coverage_source") or an.get("coverage_source")
+    if cov <= 0.0 and depth > 0.0:
+        boxes = [b for b in bboxes if str(b.get("coord_space") or "") == "norm01" and "ymin" in b]
+        if boxes:  # union-free upper bound is fine here: the VLM returns one water box per frame
+            cov = min(100.0, sum((float(b["ymax"]) - float(b["ymin"])) * (float(b["xmax"]) - float(b["xmin"])) for b in boxes) * 100.0)
+            src = "vlm_water_bbox_area"
+    water.update(
+        surface_coverage_pct=round(cov, 1),
+        coverage_source=src or ("none" if cov <= 0 else "vlm"),
+        estimated_depth_m=round(depth, 3),
+        estimated_depth_in=round(depth * 39.3701, 1),
+    )
+    out["water"] = water
+    sh = dict(out.get("safety_hazard") or {})
+    sh.update(
+        hazard_class=hazard,
+        transit_route_passability=passability,
+        vehicle_stall_risk=depth >= 0.30,
+        pedestrian_slip_risk=depth >= 0.08,
+    )
+    out["safety_hazard"] = sh
+    out["passability"] = passability
+    return out
+
+
+_HAZARD_RGB = {
+    "CLEAR": (16, 185, 129),
+    "EARLY_PONDING": (34, 211, 238),
+    "CURB_OVERTOP": (251, 176, 32),
+    "ROUTE_IMPASSABLE": (255, 45, 85),
+    "NO_FLOOD_INDOOR_OR_CUTAWAY": (148, 163, 184),
+    "REJECTED_NON_STREET": (148, 163, 184),
+}
+
+
+def _water_boxes_px(bboxes: list[dict[str, Any]], w: int, h: int) -> list[tuple[int, int, int, int, float]]:
+    out = []
+    for box in bboxes or []:
+        if "water" not in str(box.get("label") or "").lower():
+            continue
+        score = float(box.get("score") or 0.0)
+        if str(box.get("coord_space") or "") == "norm01":
+            ymin = float(box.get("ymin", box.get("y", 0)))
+            xmin = float(box.get("xmin", box.get("x", 0)))
+            ymax = float(box.get("ymax", box.get("y", 0) + box.get("h", 0)))
+            xmax = float(box.get("xmax", box.get("x", 0) + box.get("w", 0)))
+            x0, y0, x1, y1 = int(xmin * w), int(ymin * h), int(xmax * w), int(ymax * h)
+        elif "x1" in box:
+            x0, y0, x1, y1 = int(box["x1"]), int(box["y1"]), int(box["x2"]), int(box["y2"])
+        else:
+            continue
+        x0, x1 = sorted((max(0, min(w - 1, x0)), max(0, min(w - 1, x1))))
+        y0, y1 = sorted((max(0, min(h - 1, y0)), max(0, min(h - 1, y1))))
+        if x1 - x0 >= 4 and y1 - y0 >= 4:
+            out.append((x0, y0, x1, y1, score))
+    return out
+
+
 def annotate_frame_rgb(
     rgb: np.ndarray,
     *,
@@ -1765,80 +1860,91 @@ def annotate_frame_rgb(
     timestamp_label: str | None = None,
     passability: Passability | None = None,
     model_badge: str | None = None,
+    coverage_pct: float | None = None,
 ) -> np.ndarray:
-    """Draw crisp color-coded HUD labels + bounding boxes onto a real RGB frame."""
+    """Computer-vision overlay on a real frame: feathered floodwater zone, dashed waterline, corner brackets and a
+    depth callout badge (``0.49 m · IMPASSABLE``). Rejected frames are dimmed + stamped, never painted with water."""
     from PIL import Image, ImageDraw, ImageFont
 
-    img = Image.fromarray(np.asarray(rgb, dtype=np.uint8), mode="RGB").convert("RGBA")
-    draw = ImageDraw.Draw(img, "RGBA")
-    w, h = img.size
-    try:
-        font = ImageFont.load_default()
-    except Exception:
-        font = None
+    _ = (tire_submersion_pct, curb_overtopped)
+    base = np.asarray(rgb, dtype=np.uint8)
+    h, w = base.shape[:2]
+    big = ImageFont.load_default(size=max(13, int(h * 0.05)))
+    small = ImageFont.load_default(size=max(10, int(h * 0.028)))
+    col = _HAZARD_RGB.get(str(hazard), (148, 163, 184))
+    model_txt = model_badge or "Cosmos-Reason2-2B"
+    pass_txt = passability or _passability_for_depth(depth_m)
 
-    # Rejected / indoor: unmodified frame + status pill only — ZERO blue overlay
+    def header(draw: ImageDraw.ImageDraw, text: str) -> None:
+        tb = draw.textbbox((0, 0), text, font=small)
+        draw.rounded_rectangle([8, 8, 8 + tb[2] + 16, 8 + tb[3] + 10], radius=6, fill=(9, 13, 22, 215))
+        draw.text((16, 12), text, fill=(226, 232, 240, 255), font=small)
+
     if hazard in {"NO_FLOOD_INDOOR_OR_CUTAWAY", "REJECTED_NON_STREET"}:
-        header = "REJECTED_NON_STREET · Non-street / studio / cabin frame rejected by Cosmos-Reason2-2B"
-        if timestamp_label:
-            header = f"{timestamp_label}  ·  {header}"
-        draw.rectangle([8, 8, min(w - 8, 8 + 7 * len(header) + 12), 30], fill=(8, 12, 20, 210))
-        draw.text((14, 12), header[:110], fill=(148, 163, 184, 240), font=font)
+        grey = base.astype(np.float32).mean(axis=2, keepdims=True)
+        dim = (0.45 * (0.6 * grey + 0.4 * base)).clip(0, 255).astype(np.uint8)
+        img = Image.fromarray(dim, mode="RGB").convert("RGBA")
+        draw = ImageDraw.Draw(img, "RGBA")
+        msg = "REJECTED · NON-STREET FRAME"
+        tb = draw.textbbox((0, 0), msg, font=big)
+        bw, bh = tb[2] + 32, tb[3] + 20
+        x0, y0 = (w - bw) // 2, (h - bh) // 2
+        draw.rounded_rectangle([x0, y0, x0 + bw, y0 + bh], radius=10, fill=(9, 13, 22, 230), outline=(148, 163, 184, 255), width=2)
+        draw.text((x0 + 16, y0 + 8), msg, fill=(226, 232, 240, 255), font=big)
+        sub_txt = "no flood depth taken from this frame"
+        sb = draw.textbbox((0, 0), sub_txt, font=small)
+        draw.text(((w - sb[2]) // 2, y0 + bh + 8), sub_txt, fill=(203, 213, 225, 255), font=small)
+        header(draw, f"{timestamp_label + ' · ' if timestamp_label else ''}{model_txt} · REJECTED_NON_STREET")
         return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
-    # Soft cyan tint strictly from VLM water_bbox_norm (never opaque solid blue polygon)
-    from vision.cosmos_reason2_vlm import tint_water_bbox
-
-    base = np.asarray(rgb, dtype=np.uint8)
-    for box in bboxes or []:
-        if str(box.get("coord_space") or "") == "norm01" and all(k in box for k in ("ymin", "xmin", "ymax", "xmax")):
-            base = tint_water_bbox(
-                base,
-                [float(box["ymin"]), float(box["xmin"]), float(box["ymax"]), float(box["xmax"])],
-                alpha=0.32,
-            )
-        elif str(box.get("label") or "").lower().find("water") >= 0 and box.get("water_bbox_norm"):
-            base = tint_water_bbox(base, list(box["water_bbox_norm"]), alpha=0.32)
-    img = Image.fromarray(base, mode="RGB").convert("RGBA")
+    boxes = _water_boxes_px(bboxes, w, h)
+    out = base.astype(np.float32)
+    water_rgb = np.array([34.0, 211.0, 238.0])
+    for x0, y0, x1, y1, _score in boxes:
+        bh, bw = y1 - y0, x1 - x0
+        yy = np.linspace(0.0, 1.0, bh)[:, None]  # 0 at waterline → 1 at bottom
+        xx = np.linspace(0.0, 1.0, bw)[None, :]
+        edge = np.minimum(np.clip(xx / 0.08, 0, 1), np.clip((1 - xx) / 0.08, 0, 1))
+        alpha = ((0.18 + 0.30 * yy) * edge * np.clip(yy / 0.06, 0, 1) ** 0.5)[..., None]
+        out[y0:y1, x0:x1] = out[y0:y1, x0:x1] * (1 - alpha) + water_rgb * alpha
+    img = Image.fromarray(out.clip(0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
     draw = ImageDraw.Draw(img, "RGBA")
+    line_col = (165, 243, 252, 255)
+    for x0, y0, x1, y1, _score in boxes:
+        dash = max(8, w // 80)
+        for xs in range(x0, x1, dash * 2):  # dashed waterline
+            draw.line([(xs, y0), (min(x1, xs + dash), y0)], fill=line_col, width=max(2, h // 240))
+        k = max(10, min(x1 - x0, y1 - y0) // 6)  # corner brackets
+        for (cx, cy, dx, dy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
+            draw.line([(cx, cy), (cx + dx * k, cy)], fill=line_col, width=2)
+            draw.line([(cx, cy), (cx, cy + dy * k)], fill=line_col, width=2)
+        draw.text((x1 - 4 - draw.textlength("WATERLINE", font=small), y0 + 4), "WATERLINE", fill=line_col, font=small)
 
-    for box in bboxes or []:
-        label = str(box.get("label") or "det").lower()
-        if "water" not in label:
-            continue
-        score = float(box.get("score") or confidence)
-        if str(box.get("coord_space") or "") == "norm01":
-            ymin = float(box.get("ymin", box.get("y", 0)))
-            xmin = float(box.get("xmin", box.get("x", 0)))
-            ymax = float(box.get("ymax", box.get("y", 0) + box.get("h", 0)))
-            xmax = float(box.get("xmax", box.get("x", 0) + box.get("w", 0)))
-            x0, y0, x1, y1 = int(xmin * w), int(ymin * h), int(xmax * w), int(ymax * h)
-        elif "x1" in box:
-            x0, y0, x1, y1 = int(box["x1"]), int(box["y1"]), int(box["x2"]), int(box["y2"])
-        else:
-            continue
-        color = (56, 189, 248, 200)
-        hud = f"STANDING WATER · ~{depth_m:.2f}m · {score:.0%} CONF"
-        draw.rectangle([x0, y0, x1, y1], outline=color, width=2)
-        ty = max(2, y0 - 16)
-        draw.rectangle([x0, ty, min(w - 2, x0 + 7 * len(hud) + 10), ty + 14], fill=(8, 12, 20, 190))
-        draw.text((x0 + 4, ty + 1), hud[:78], fill=color, font=font)
-
-    badge_col = {
-        "CLEAR": (16, 185, 129, 220),
-        "EARLY_PONDING": (56, 189, 248, 220),
-        "CURB_OVERTOP": (245, 158, 11, 220),
-        "ROUTE_IMPASSABLE": (220, 38, 38, 220),
-        "NO_FLOOD_INDOOR_OR_CUTAWAY": (148, 163, 184, 230),
-        "REJECTED_NON_STREET": (148, 163, 184, 230),
-    }.get(hazard, (148, 163, 184, 220))
-    pass_txt = passability or _passability_for_depth(depth_m)
-    model_txt = model_badge or "Cosmos-Reason2-2B"
-    header = f"{model_txt} · {hazard} · {pass_txt}"
-    if timestamp_label:
-        header = f"{timestamp_label}  ·  {header}"
-    draw.rectangle([8, 8, min(w - 8, 8 + 7 * len(header) + 12), 30], fill=(8, 12, 20, 200))
-    draw.text((14, 12), header[:96], fill=badge_col, font=font)
+    # Depth callout badge
+    main = f"{depth_m:.2f} m · {pass_txt}"
+    cov_txt = f" · cover {coverage_pct:.0f}%" if coverage_pct else ""
+    sub_txt = f"{str(hazard).replace('_', ' ')} · {confidence:.0%} conf{cov_txt}"
+    mb = draw.textbbox((0, 0), main, font=big)
+    sb = draw.textbbox((0, 0), sub_txt, font=small)
+    bw = max(mb[2], sb[2]) + 34
+    bh = mb[3] + sb[3] + 22
+    if boxes:
+        ax, ay = boxes[0][0] + 6, boxes[0][1]
+        bx, by = max(8, min(w - bw - 8, ax)), max(44, ay - bh - 18)
+    else:
+        ax = ay = None
+        bx, by = 8, h - bh - 10
+    if ax is not None:
+        draw.line([(bx + 14, by + bh), (ax + 8, ay)], fill=(*col, 255), width=2)
+        draw.ellipse([ax + 3, ay - 5, ax + 13, ay + 5], fill=(*col, 255), outline=(9, 13, 22, 255), width=2)
+    draw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=9, fill=(9, 13, 22, 225), outline=(*col, 255), width=2)
+    draw.rounded_rectangle([bx, by, bx + 7, by + bh], radius=4, fill=(*col, 255))
+    draw.text((bx + 18, by + 6), main, fill=(248, 250, 252, 255), font=big)
+    draw.text((bx + 18, by + 10 + mb[3]), sub_txt, fill=(203, 213, 225, 255), font=small)
+    if not boxes and depth_m > 0:
+        note = "no water box returned by the model"
+        draw.text((bx + bw + 10, by + bh - sb[3] - 4), note, fill=(203, 213, 225, 230), font=small)
+    header(draw, f"{timestamp_label + ' · ' if timestamp_label else ''}{model_txt} · {hazard}")
     return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
 
@@ -2146,6 +2252,7 @@ def analyze_video_frames(
         for key in ("scene", "water", "safety_hazard", "mechanism", "reasoning_trace"):
             if an.get(key):
                 cards[key] = an[key]
+        cards = reconcile_frame_cards(cards, an, rejected=rejected, depth=depth, hazard=hazard, bboxes=bboxes)
         passability = cards.get("passability") or ("PASSABLE" if rejected else _passability_for_depth(depth))
         model_badge = str(an.get("model_badge") or meta.get("badge") or mid)
         # Rejected frames: annotate from unmodified rgb (zero blue overlay)
@@ -2160,6 +2267,7 @@ def analyze_video_frames(
             timestamp_label=fr.timestamp_label,
             passability=passability,  # type: ignore[arg-type]
             model_badge=model_badge,
+            coverage_pct=float((cards.get("water") or {}).get("surface_coverage_pct") or 0.0),
         )
         raw_b64 = fr.raw_png_b64 or _png_b64_from_rgb(fr.rgb)
         # Rejected: annotated view is raw frame (no blue) + status pill only
