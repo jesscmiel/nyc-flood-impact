@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { optimizeRouting } from "@/lib/api";
 import type {
@@ -45,6 +45,8 @@ export interface DispatchDrawerProps {
   sewer: SewerClog;
   hour: number;
   onRoutes?: (routes: DispatchRouteOverlay[]) => void;
+  /** Run the optimisation once on open (Demo tour). */
+  autoRun?: boolean;
 }
 
 export function DispatchDrawer({
@@ -56,6 +58,7 @@ export function DispatchDrawer({
   sewer,
   hour,
   onRoutes,
+  autoRun = false,
 }: DispatchDrawerProps) {
   const [vehicle, setVehicle] = useState<VehicleType>("ambulance");
   const [useIntervention, setUseIntervention] = useState(true);
@@ -87,6 +90,14 @@ export function DispatchDrawer({
       setLoading(false);
     }
   }
+
+  const autoRan = useRef(false);
+  useEffect(() => {
+    if (!autoRun || autoRan.current) return;
+    autoRan.current = true;
+    void runDispatch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun]);
 
   const limit = VEHICLES.find((v) => v.id === vehicle)?.limit;
 

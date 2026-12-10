@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapCanvas, type PreloadState } from "@/components/MapCanvas";
 import { TimelineBar } from "@/components/TimelineBar";
 import { TopBar } from "@/components/TopBar";
 import { WeatherWidget } from "@/components/WeatherWidget";
 import { AssetInspector } from "@/components/AssetInspector";
+import { DEMO_SEEN_KEY, DemoTour } from "@/components/DemoTour";
+import { prefetchCosmos } from "@/components/drawers/CosmosDrawer";
 import { topBreaches } from "@/lib/assets";
 import { CosmosDrawer } from "@/components/drawers/CosmosDrawer";
 import { DispatchDrawer } from "@/components/drawers/DispatchDrawer";
 import { TriageDrawer } from "@/components/drawers/TriageDrawer";
 import { ValidationDrawer } from "@/components/drawers/ValidationDrawer";
-import { useScene } from "@/hooks/useScene";
+import { prefetchScene, useScene } from "@/hooks/useScene";
 import { useTimeline } from "@/hooks/useTimeline";
 import { fetchHealth, fetchNowcastStatus, reloadNowcast, type NowcastStatus } from "@/lib/api";
 import type {
@@ -43,6 +45,28 @@ export default function App() {
     setSelectedAssetId(id);
     if (id) setFocusRequest((cur) => ({ id, nonce: (cur?.nonce ?? 0) + 1, zoom: 14.5 }));
   }, []);
+
+  // ── Guided demo tour (auto-launch on first visit; TopBar "Demo" relaunches) ──
+  const [tourStep, setTourStep] = useState<number | null>(() => {
+    try {
+      return window.localStorage.getItem(DEMO_SEEN_KEY) ? null : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [viewRequest, setViewRequest] = useState<{ nonce: number; preset: "conus" | "tri" | "nyc"; zoom?: number } | null>(
+    null,
+  );
+  const flyView = useCallback((preset: "conus" | "tri" | "nyc", zoom?: number) => {
+    setViewRequest((cur) => ({ nonce: (cur?.nonce ?? 0) + 1, preset, zoom }));
+  }, []);
+  /** forceLayer is edge-triggered in the map: set, then release so the same layer can be forced again. */
+  const pulseLayer = useCallback((id: MapLayerId) => {
+    setForceLayer(id);
+    window.setTimeout(() => setForceLayer(null), 80);
+  }, []);
+  /** Per-entry bookkeeping so timeline / asset actions run once each time a step is entered. */
+  const tourEntry = useRef({ step: -1, seq: 0, hourDone: -1, assetDone: -1 });
   const [nowcast, setNowcast] = useState<NowcastStatus | null>(null);
   const [preload, setPreload] = useState<PreloadState>({ phase: "idle", ready: 0, total: 37 });
   const [reloadPhase, setReloadPhase] = useState<string | null>(null);
@@ -66,11 +90,16 @@ export default function App() {
     if (nowcast?.snapshot_id && nowcast.state === "ready" && !nowcast.running) {
       setReadySnapshot(nowcast.snapshot_id);
       setReadyT0(nowcast.t0_utc || nowcast.observation_window?.t0_utc || null);
+    } else if (nowcast?.snapshot_id && nowcast.running) {
+      // Page opened mid-run: serve (and pre-warm) the snapshot that is already committed. Its t0 comes from its
+      // scene — the status t0 during a run belongs to the run in flight.
+      setReadySnapshot((cur) => cur ?? nowcast.snapshot_id ?? null);
     }
   }, [nowcast?.snapshot_id, nowcast?.state, nowcast?.running, nowcast?.t0_utc, nowcast?.observation_window?.t0_utc]);
 
+  // Live status is polled from boot in BOTH modes (fast in Live, slow in Historical) so the Live snapshot is
+  // known early and its scene + frames can be pre-warmed before the presenter ever clicks Live.
   useEffect(() => {
-    if (eventMode !== "live") return;
     let stop = false;
     const pull = () => {
       fetchNowcastStatus()
@@ -80,7 +109,7 @@ export default function App() {
         .catch(() => undefined);
     };
     pull();
-    const id = window.setInterval(pull, 1500);
+    const id = window.setInterval(pull, eventMode === "live" ? 1500 : 15000);
     return () => {
       stop = true;
       window.clearInterval(id);
@@ -169,20 +198,104 @@ export default function App() {
     return `Icechunk · t0 ${clock}Z${lat != null ? ` · NOAA lag ${Math.round(lat)}m` : ""} · ${cached}${state}`;
   }, [eventMode, nowcast, preload, readyT0]);
 
-  const sceneQuery = useMemo(
-    () => ({
-      event_id: eventId,
+  const queryFor = useCallback(
+    (mode: EventMode) => ({
+      event_id: mode === "live" ? "live" : "ida_2021",
       scenario,
       quantile,
       sewer_clogging: sewer,
-      assimilate_live: eventMode === "live" && assimilate, // never against the historical replay
-      mode: eventMode,
-      snapshot: eventMode === "live" ? readySnapshot : null,
+      assimilate_live: mode === "live" && assimilate, // never against the historical replay
+      mode,
+      snapshot: mode === "live" ? readySnapshot : null,
     }),
-    [eventId, scenario, quantile, sewer, assimilate, eventMode, readySnapshot],
+    [scenario, quantile, sewer, assimilate, readySnapshot],
   );
+  const sceneQuery = useMemo(() => queryFor(eventMode), [queryFor, eventMode]);
 
-  const { scene, loading, error, refresh } = useScene(sceneQuery);
+  // Live waits for the first status answer so boot never fetches a snapshot-less Live scene it will discard.
+  const liveQueryReady = nowcast !== null && (readySnapshot !== null || !nowcast.snapshot_id);
+  const { scene, loading, error, refresh } = useScene(sceneQuery, eventMode !== "live" || liveQueryReady);
+
+  // Each step drives the real app state (idempotent, so Back simply re-applies the previous step).
+  useEffect(() => {
+    if (tourStep == null) return;
+    const e = tourEntry.current;
+    e.step = tourStep;
+    e.seq += 1;
+    e.hourDone = -1;
+    e.assetDone = -1;
+    void prefetchCosmos(84, "ida_2021").catch(() => undefined); // ~30 s real VLM run → resident before step 5
+    setEventMode("historical");
+    setMapMode("2D");
+    if (tourStep !== 2) setSelectedAssetId(null);
+    switch (tourStep) {
+      case 0:
+        setOpenDrawer(null);
+        pulseLayer("radar");
+        flyView("conus");
+        break;
+      case 1:
+        setOpenDrawer(null);
+        pulseLayer("flood");
+        flyView("nyc", 12.2);
+        break;
+      case 2:
+        pulseLayer("flood");
+        setOpenDrawer("triage");
+        break; // asset selection waits for the historical scene (effect below)
+      case 3:
+        pulseLayer("flood");
+        setOpenDrawer("dispatch");
+        flyView("nyc", 11.2);
+        break;
+      case 4:
+        pulseLayer("flood");
+        setOpenDrawer("cosmos");
+        flyView("nyc", 11.2);
+        break;
+      case 5:
+        pulseLayer("flood");
+        setOpenDrawer("validation");
+        flyView("nyc", 11.2);
+        break;
+    }
+  }, [tourStep, flyView, pulseLayer]);
+
+  // Timeline position once Historical is active (a mode switch resets the timeline first).
+  useEffect(() => {
+    const e = tourEntry.current;
+    if (tourStep == null || eventMode !== "historical" || e.hourDone === e.seq) return;
+    e.hourDone = e.seq;
+    timeline.setHour(tourStep === 0 ? 36 : 84); // T+6h, then Peak T+14h
+  }, [tourStep, eventMode, timeline]);
+
+  // Step 3: select the top compromised lifeline once the historical scene is on screen.
+  useEffect(() => {
+    const e = tourEntry.current;
+    if (tourStep !== 2 || e.assetDone === e.seq) return;
+    if (scene?.live_status?.mode !== "historical") return;
+    const top = topBreaches(scene.assets ?? scene.classified_assets ?? [], 84)[0];
+    if (!top) return;
+    e.assetDone = e.seq;
+    selectFromList(top.a.id);
+  }, [tourStep, scene, selectFromList]);
+
+  const closeTour = useCallback(() => {
+    setTourStep(null);
+    setOpenDrawer(null);
+    setSelectedAssetId(null);
+    try {
+      window.localStorage.setItem(DEMO_SEEN_KEY, "1");
+    } catch {
+      /* private mode: the tour just shows again next visit */
+    }
+  }, []);
+  // Warm the other mode's scene in parallel (the server serialises its netCDF reads, so this is safe).
+  useEffect(() => {
+    const other: EventMode = eventMode === "live" ? "historical" : "live";
+    if (other === "live" && !liveQueryReady) return; // wait until the serving Live snapshot is known
+    prefetchScene(queryFor(other));
+  }, [eventMode, queryFor, liveQueryReady]);
   const sceneAssets = useMemo(() => scene?.assets ?? scene?.classified_assets ?? [], [scene]);
   const selectedAsset = useMemo(
     () => (selectedAssetId ? sceneAssets.find((a) => a.id === selectedAssetId) ?? null : null),
@@ -249,7 +362,8 @@ export default function App() {
         selectedAssetId={selectedAssetId}
         onSelectAsset={setSelectedAssetId}
         focusRequest={focusRequest}
-        snapshotId={eventMode === "live" ? readySnapshot : null}
+        viewRequest={viewRequest}
+        snapshotId={readySnapshot /* both modes: the map pre-warms the Live stack while Historical is on screen */}
         liveSteps={liveSteps}
         onPreload={onPreload}
         weatherSlot={
@@ -264,6 +378,8 @@ export default function App() {
       />
 
       <TopBar
+        onDemo={() => setTourStep(0)}
+        demoActive={tourStep != null}
         eventMode={eventMode}
         onEventMode={setEventMode}
         scenario={scenario}
@@ -371,11 +487,18 @@ export default function App() {
           hour={timeline.hour}
           onClose={() => setOpenDrawer(null)}
           onRoutes={setDispatchRoutes}
+          autoRun={tourStep != null}
         />
       ) : null}
       {openDrawer === "cosmos" ? (
-        <CosmosDrawer hour={timeline.hour} eventId={eventId} onClose={() => setOpenDrawer(null)} />
+        <CosmosDrawer
+          hour={timeline.hour}
+          eventId={eventId}
+          onClose={() => setOpenDrawer(null)}
+          autoRun={tourStep != null}
+        />
       ) : null}
+      {tourStep != null ? <DemoTour step={tourStep} onStep={setTourStep} onClose={closeTour} /> : null}
       {openDrawer === "validation" ? (
         <ValidationDrawer
           scene={scene}

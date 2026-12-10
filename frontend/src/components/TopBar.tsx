@@ -1,4 +1,4 @@
-import { Activity, Archive, RefreshCw, Route, ShieldAlert } from "lucide-react";
+import { Activity, Archive, PlayCircle, RefreshCw, Route, ShieldAlert } from "lucide-react";
 import type {
   DrawerId,
   EventMode,
@@ -32,6 +32,9 @@ export interface TopBarProps {
   eventId?: string;
   hour?: number;
   onReloadLive?: () => void;
+  /** Relaunch the guided demo tour. */
+  onDemo?: () => void;
+  demoActive?: boolean;
   reloadBusy?: boolean;
   reloadProgressLabel?: string | null;
   icechunkLabel?: string | null;
@@ -64,6 +67,8 @@ export function TopBar({
   onRetry,
   statusPill,
   onReloadLive,
+  onDemo,
+  demoActive = false,
   reloadBusy,
   reloadProgressLabel,
   icechunkLabel,
@@ -233,6 +238,19 @@ export function TopBar({
             <span className="sm:hidden">{short}</span>
           </button>
         ))}
+        {onDemo ? (
+          <button
+            type="button"
+            className={`desk-btn shrink-0 !px-2 text-[10px] ${demoActive ? "desk-btn-primary" : ""}`}
+            title="Guided demo (6 steps)"
+            aria-label="Start guided demo"
+            data-testid="demo-button"
+            onClick={onDemo}
+          >
+            <PlayCircle className="h-3.5 w-3.5" aria-hidden />
+            <span>Demo</span>
+          </button>
+        ) : null}
       </div>
     </header>
   );

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { cosmosAnalyze, cosmosAssimilate } from "@/lib/api";
 import type { CosmosAnalyzeResult, CosmosDetection, CosmosModelId } from "@/lib/types";
@@ -7,6 +7,39 @@ export interface CosmosDrawerProps {
   hour: number;
   onClose: () => void;
   eventId: string;
+  /** Analyse the default route on open, reusing a pre-started run (Demo tour). */
+  autoRun?: boolean;
+}
+
+const DEFAULT_ROUTE = "B61";
+const DEFAULT_MODEL: CosmosModelId = "nvidia/Cosmos-Reason2-2B";
+const SHARED = new Map<string, Promise<CosmosAnalyzeResult>>();
+
+function defaultBody(hour: number, eventId: string) {
+  return {
+    route_id: DEFAULT_ROUTE,
+    hour: Math.min(24, Math.floor(hour / 6)),
+    step: hour,
+    max_frames: 10,
+    event_id: eventId,
+    model_id: DEFAULT_MODEL,
+  };
+}
+
+/** Start (or join) the default-route Cosmos analysis — the tour kicks this off one step early. */
+export function prefetchCosmos(hour: number, eventId: string): Promise<CosmosAnalyzeResult> {
+  const body = defaultBody(hour, eventId);
+  const key = JSON.stringify(body);
+  let p = SHARED.get(key);
+  if (!p) {
+    p = cosmosAnalyze(body).catch((err) => {
+      SHARED.delete(key);
+      throw err;
+    });
+    SHARED.set(key, p);
+    window.setTimeout(() => SHARED.delete(key), 10 * 60_000); // a fresh run after 10 min
+  }
+  return p;
 }
 
 const DEMO_YT = "https://www.youtube.com/watch?v=P6Sqi2XoPJY";
@@ -15,10 +48,18 @@ const MODEL_PILLS: { id: CosmosModelId; label: string }[] = [
   { id: "nvidia/Cosmos-Reason2-2B", label: "Cosmos-Reason2-2B (RTX 4090)" },
 ];
 
-export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
-  const [routeId, setRouteId] = useState("B61");
+export function CosmosDrawer({ hour, onClose, eventId, autoRun = false }: CosmosDrawerProps) {
+  const [routeId, setRouteId] = useState(DEFAULT_ROUTE);
   const [sourceUrl, setSourceUrl] = useState("");
-  const [modelId, setModelId] = useState<CosmosModelId>("nvidia/Cosmos-Reason2-2B");
+  const autoRan = useRef(false);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!autoRun || autoRan.current) return;
+    autoRan.current = true;
+    void runAnalyze(undefined, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun]);
+  const [modelId, setModelId] = useState<CosmosModelId>(DEFAULT_MODEL);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<CosmosAnalyzeResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -73,19 +114,21 @@ export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
       ? "border-amber-500/40 bg-amber-950/50 text-amber-100"
       : "border-emerald-500/40 bg-emerald-950/40 text-emerald-100";
 
-  async function runAnalyze(url?: string) {
+  async function runAnalyze(url?: string, shared = false) {
     setLoading(true);
     setError(null);
     try {
-      const res = await cosmosAnalyze({
-        source_url: url ?? (sourceUrl.trim() || undefined),
-        route_id: routeId,
-        hour: Math.min(24, Math.floor(hour / 6)),
-        step: hour,
-        max_frames: 10,
-        event_id: eventId,
-        model_id: modelId,
-      });
+      const res = shared
+        ? await prefetchCosmos(hour, eventId)
+        : await cosmosAnalyze({
+            source_url: url ?? (sourceUrl.trim() || undefined),
+            route_id: routeId,
+            hour: Math.min(24, Math.floor(hour / 6)),
+            step: hour,
+            max_frames: 10,
+            event_id: eventId,
+            model_id: modelId,
+          });
       setResult(res);
       const best =
         typeof res.best_flood_frame_index === "number"
@@ -94,6 +137,8 @@ export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
             ? res.worst_frame_index
             : 0;
       setFrameIdx(Math.max(0, best));
+      // Demo tour: bring the annotated frame (not the input form) into view once results land.
+      if (shared) window.setTimeout(() => resultsRef.current?.scrollIntoView({ block: "start" }), 60);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setResult(null);
@@ -188,7 +233,7 @@ export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
 
         {detections.length > 0 ? (
           <>
-            <div>
+            <div ref={resultsRef}>
               <p className="mb-1 text-slate-500">Frame filmstrip</p>
               <div className="flex gap-1.5 overflow-x-auto pb-1">
                 {detections.map((d, i) => {

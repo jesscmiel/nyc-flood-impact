@@ -173,8 +173,12 @@ function raiseOverlaysAboveWeather(map: maplibregl.Map): void {
 
 type StackKind = "cloud" | "radar";
 const STACK_KINDS: StackKind[] = ["cloud", "radar"];
-const stepLayerId = (kind: StackKind, i: number) => `${kind}-step-${i}`;
-const stepSourceId = (kind: StackKind, i: number) => `${kind}-step-src-${i}`;
+/** Live and Historical stacks stay mounted side by side (namespaced) so a mode switch is a visibility flip. */
+type StackNs = "hist" | "live";
+const stepLayerId = (ns: StackNs, kind: StackKind, i: number) => `${kind}-step-${ns}-${i}`;
+const stepSourceId = (ns: StackNs, kind: StackKind, i: number) => `${kind}-step-src-${ns}-${i}`;
+const nsOf = (key: string): StackNs => (key.startsWith("live:") ? "live" : "hist");
+const HIST_STACK_KEY = "historical:ida_2021";
 
 /** One decoded full-timeline stack (blob URLs stay resident so re-mounts never hit the network). */
 interface FrameStack {
@@ -535,6 +539,62 @@ async function preloadStack(
   return { key, total, urls };
 }
 
+/** Decoded frame stacks shared across mode switches (download + decode happens once per key). */
+interface DecodedEntry {
+  promise: Promise<FrameStack>;
+  ready: number;
+  total: number;
+  listeners: Set<(ready: number) => void>;
+  ctrl: AbortController;
+}
+const DECODED = new Map<string, DecodedEntry>();
+
+function publishStacks(): void {
+  const out: Record<string, { ready: number; total: number }> = {};
+  for (const [k, e] of DECODED) out[k] = { ready: e.ready, total: e.total };
+  (window as unknown as { __frameStacks?: unknown }).__frameStacks = out;
+}
+
+function decodedStack(
+  key: string,
+  total: number,
+  snapshotId: string | null,
+  onProgress?: (ready: number) => void,
+): Promise<FrameStack> {
+  let e = DECODED.get(key);
+  if (!e) {
+    const ctrl = new AbortController();
+    const entry: DecodedEntry = { promise: Promise.resolve(null as unknown as FrameStack), ready: 0, total, listeners: new Set(), ctrl };
+    entry.promise = preloadStack(key, nsOf(key) === "live", snapshotId, total, ctrl.signal, (n) => {
+      entry.ready = n;
+      for (const l of entry.listeners) l(n);
+      publishStacks();
+    }).catch((err) => {
+      DECODED.delete(key); // a failed download can be retried on the next request
+      publishStacks();
+      throw err;
+    });
+    DECODED.set(key, entry);
+    publishStacks();
+    e = entry;
+  }
+  if (onProgress) {
+    e.listeners.add(onProgress);
+    onProgress(e.ready);
+    const ent = e;
+    void e.promise.finally(() => ent.listeners.delete(onProgress)).catch(() => undefined);
+  }
+  return e.promise;
+}
+
+function evictDecoded(stack: FrameStack): void {
+  const e = DECODED.get(stack.key);
+  if (e) e.ctrl.abort();
+  DECODED.delete(stack.key);
+  revokeStack(stack);
+  publishStacks();
+}
+
 function layerBeforeBuildings(map: maplibregl.Map): string | undefined {
   if (map.getLayer(OSM_BUILDINGS_LAYER_ID)) return OSM_BUILDINGS_LAYER_ID;
   return firstSymbolLayerId(map);
@@ -647,11 +707,11 @@ function waitForStyle(map: maplibregl.Map, timeoutMs = 20_000): Promise<void> {
   });
 }
 
-function removeStack(map: maplibregl.Map): void {
+function removeStack(map: maplibregl.Map, ns: StackNs): void {
   for (const kind of STACK_KINDS) {
     for (let i = 0; i < HIST_STEPS; i++) {
-      const lid = stepLayerId(kind, i);
-      const sid = stepSourceId(kind, i);
+      const lid = stepLayerId(ns, kind, i);
+      const sid = stepSourceId(ns, kind, i);
       if (map.getLayer(lid)) map.removeLayer(lid);
       if (map.getSource(sid)) map.removeSource(sid);
     }
@@ -660,24 +720,27 @@ function removeStack(map: maplibregl.Map): void {
 
 function stackMounted(map: maplibregl.Map, stack: FrameStack): boolean {
   const last = stack.total - 1;
-  return STACK_KINDS.every((k) => Boolean(map.getLayer(stepLayerId(k, last))));
+  const ns = nsOf(stack.key);
+  return STACK_KINDS.every((k) => Boolean(map.getLayer(stepLayerId(ns, k, last))));
 }
 
-/** Mount one ImageSource + RasterLayer per timestep; resolves when every texture source has loaded. */
+/** Mount one ImageSource + RasterLayer per timestep; resolves when every texture source has loaded.
+ *  ``initialStep`` −1 mounts the stack fully transparent (background pre-warm of the inactive mode). */
 async function mountStack(map: maplibregl.Map, stack: FrameStack, initialStep: number): Promise<void> {
-  removeStack(map);
+  const ns = nsOf(stack.key);
+  removeStack(map, ns);
   const before = layerBeforeBuildings(map);
   for (const kind of STACK_KINDS) {
     for (let i = 0; i < stack.total; i++) {
-      map.addSource(stepSourceId(kind, i), {
+      map.addSource(stepSourceId(ns, kind, i), {
         type: "image",
         url: stack.urls[kind][i],
         coordinates: CONUS_COORDINATES,
       });
       const spec: maplibregl.RasterLayerSpecification = {
-        id: stepLayerId(kind, i),
+        id: stepLayerId(ns, kind, i),
         type: "raster",
-        source: stepSourceId(kind, i),
+        source: stepSourceId(ns, kind, i),
         paint: {
           "raster-opacity": i === initialStep ? stepOpacity(kind) : 0,
           "raster-fade-duration": 0,
@@ -689,7 +752,7 @@ async function mountStack(map: maplibregl.Map, stack: FrameStack, initialStep: n
     }
   }
   const pending = new Set<string>();
-  for (const kind of STACK_KINDS) for (let i = 0; i < stack.total; i++) pending.add(stepSourceId(kind, i));
+  for (const kind of STACK_KINDS) for (let i = 0; i < stack.total; i++) pending.add(stepSourceId(ns, kind, i));
   await new Promise<void>((resolve) => {
     const check = () => {
       for (const id of [...pending]) {
@@ -916,6 +979,8 @@ export interface MapCanvasProps {
   onSelectAsset?: (id: string) => void;
   /** Fly-to request (Triage click, Inspect 3D): a new nonce triggers one flyTo to that asset. */
   focusRequest?: { id: string; nonce: number; zoom?: number; pitch?: number } | null;
+  /** Camera request (Demo tour): a preset view or an explicit zoom over NYC; one flight per nonce. */
+  viewRequest?: { nonce: number; preset: "conus" | "tri" | "nyc"; zoom?: number; pitch?: number } | null;
   /** Committed + fully rendered Icechunk snapshot whose 37 frames are pre-loaded (Live only). */
   snapshotId?: string | null;
   /** Frames in the serving live snapshot (19 interactive / 37 full). */
@@ -938,6 +1003,7 @@ export function MapCanvas({
   selectedAssetId = null,
   onSelectAsset,
   focusRequest = null,
+  viewRequest = null,
   snapshotId = null,
   onPreload,
   liveSteps,
@@ -1242,8 +1308,12 @@ export function MapCanvas({
     map.once("idle", restore);
   }, [basemapMode]);
 
-  // ── Upfront full-timeline pre-load → one pre-mounted ImageSource/RasterLayer per step ──
-  const stackRef = useRef<FrameStack | null>(null);
+  // ── Upfront full-timeline pre-load of BOTH modes → one pre-mounted ImageSource/RasterLayer per step ──
+  // The visible mode loads first; the other mode is downloaded, decoded and mounted (transparent) right after,
+  // so Historical ↔ Live is a visibility flip with no network or decode wait.
+  const stackRef = useRef<FrameStack | null>(null); // the stack of the mode on screen
+  const residentRef = useRef<Record<StackNs, FrameStack | null>>({ hist: null, live: null });
+  const mountJobsRef = useRef<Map<string, Promise<FrameStack>>>(new Map());
   const activeStepRef = useRef<Record<StackKind, number>>({ cloud: -1, radar: -1 });
   const stepRef = useRef(currentHour);
   stepRef.current = currentHour;
@@ -1251,82 +1321,114 @@ export function MapCanvas({
   onPreloadRef.current = onPreload;
   const mountingRef = useRef(false);
   const [stackGen, setStackGen] = useState(0);
-  const total = isLive ? liveSteps ?? LIVE_STEPS : HIST_STEPS;
-  const stackKey = isLive ? (snapshotId ? `live:${snapshotId}` : "") : "historical:ida_2021";
+  const liveTotal = liveSteps ?? LIVE_STEPS;
+  const total = isLive ? liveTotal : HIST_STEPS;
+  const liveKey = snapshotId ? `live:${snapshotId}` : "";
+  const stackKey = isLive ? liveKey : HIST_STACK_KEY;
+
+  /** Download/decode (shared cache) then mount (transparent) one mode's stack; one job per key. */
+  const ensureMounted = useCallback((key: string, n: number, snap: string | null, onProgress?: (r: number) => void) => {
+    const ns = nsOf(key);
+    const resident = residentRef.current[ns];
+    const map = mapRef.current;
+    if (resident?.key === key && map && stackMounted(map, resident)) return Promise.resolve(resident);
+    const running = mountJobsRef.current.get(key);
+    if (running) {
+      if (onProgress) void decodedStack(key, n, snap, onProgress).catch(() => undefined);
+      return running;
+    }
+    const job = (async () => {
+      const stack = await decodedStack(key, n, snap, onProgress);
+      const m = mapRef.current;
+      if (!m) throw new Error("map not ready");
+      await waitForStyle(m);
+      mountingRef.current = true;
+      try {
+        await mountStack(m, stack, -1);
+      } finally {
+        mountingRef.current = false;
+      }
+      const old = residentRef.current[ns];
+      residentRef.current[ns] = stack;
+      if (old && old.key !== stack.key) evictDecoded(old); // superseded live snapshot
+      return stack;
+    })();
+    mountJobsRef.current.set(key, job);
+    void job.finally(() => mountJobsRef.current.delete(key)).catch(() => undefined);
+    return job;
+  }, []);
 
   useEffect(() => {
-    if (!stackKey) {
-      onPreloadRef.current?.({ phase: "idle", ready: 0, total });
-      return;
-    }
-    if (stackRef.current?.key === stackKey) return;
-    const ctrl = new AbortController();
+    let cancelled = false;
     const report = (phase: PreloadPhase, ready: number) => {
+      if (cancelled) return;
       publishFrameCache(ready, total, phase);
       onPreloadRef.current?.({ phase, ready, total });
     };
-    // Live ↔ Historical must never show the other mode's frames; a live→live refresh keeps the old stack until the new one is resident.
-    const resident = stackRef.current;
-    const mapNow = mapRef.current;
-    if (resident && resident.key.split(":")[0] !== stackKey.split(":")[0]) {
-      if (mapNow?.getStyle()) removeStack(mapNow);
-      revokeStack(resident);
+    // Hide whatever the previous mode left on screen (its layers stay mounted for the next switch).
+    const map = mapRef.current;
+    const prev = stackRef.current;
+    if (map && prev && prev.key !== stackKey && map.getStyle()) {
+      const pns = nsOf(prev.key);
+      for (const kind of STACK_KINDS) {
+        const st = activeStepRef.current[kind];
+        if (st >= 0 && map.getLayer(stepLayerId(pns, kind, st))) map.setPaintProperty(stepLayerId(pns, kind, st), "raster-opacity", 0);
+      }
       stackRef.current = null;
       activeStepRef.current = { cloud: -1, radar: -1 };
     }
-    report("loading", 0);
+    const jobs: { key: string; n: number; snap: string | null; active: boolean }[] = [];
+    if (stackKey) jobs.push({ key: stackKey, n: total, snap: isLive ? snapshotId : null, active: true });
+    else report("idle", 0);
+    const otherKey = isLive ? HIST_STACK_KEY : liveKey;
+    if (otherKey) jobs.push({ key: otherKey, n: isLive ? HIST_STEPS : liveTotal, snap: isLive ? null : snapshotId, active: false });
     (async () => {
-      try {
-        const stack = await preloadStack(stackKey, isLive, snapshotId, total, ctrl.signal, (n) => report("loading", n));
-        // The map may still be booting its style; wait for it before mounting.
-        const map = mapRef.current;
-        if (!map) throw new Error("map not ready");
-        await waitForStyle(map);
-        if (ctrl.signal.aborted) {
-          revokeStack(stack);
-          return;
-        }
-        report("mounting", total);
-        mountingRef.current = true;
+      for (const job of jobs) {
+        if (cancelled) return;
         try {
-          await mountStack(map, stack, stepRef.current);
-        } finally {
-          mountingRef.current = false;
+          if (job.active) {
+            const resident = residentRef.current[nsOf(job.key)];
+            const instant = Boolean(resident && resident.key === job.key && map && stackMounted(map, resident));
+            if (!instant) report("loading", DECODED.get(job.key)?.ready ?? 0);
+            const stack = await ensureMounted(job.key, job.n, job.snap, instant ? undefined : (r) => report("loading", r));
+            if (cancelled) return;
+            stackRef.current = stack;
+            activeStepRef.current = { cloud: -1, radar: -1 };
+            setStackGen((g) => g + 1);
+            report("ready", job.n);
+          } else {
+            await ensureMounted(job.key, job.n, job.snap); // background pre-warm of the other mode
+          }
+        } catch (err) {
+          if (cancelled || (err as { name?: string })?.name === "AbortError") return;
+          console.error(`forecast pre-load failed (${job.key})`, err);
+          if (job.active) report("error", 0);
         }
-        if (ctrl.signal.aborted) {
-          revokeStack(stack);
-          return;
-        }
-        const old = stackRef.current;
-        stackRef.current = stack;
-        activeStepRef.current = { cloud: -1, radar: -1 };
-        revokeStack(old);
-        setStackGen((g) => g + 1);
-        report("ready", total);
-      } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError" || ctrl.signal.aborted) return;
-        console.error("forecast pre-load failed", err);
-        report("error", 0);
       }
     })();
-    return () => ctrl.abort();
-  }, [stackKey, isLive, snapshotId, total]);
+    return () => {
+      cancelled = true;
+    };
+  }, [stackKey, liveKey, isLive, snapshotId, total, liveTotal, ensureMounted]);
 
-  // Style swaps (basemap toggle) drop every source/layer — re-mount from the already-decoded blobs.
+  // Style swaps (basemap toggle) drop every source/layer — re-mount both modes from the already-decoded blobs.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const remount = () => {
-      const stack = stackRef.current;
-      if (!stack || mountingRef.current || stackMounted(map, stack)) return;
+      if (mountingRef.current) return;
+      const missing = (Object.values(residentRef.current) as (FrameStack | null)[]).filter(
+        (st): st is FrameStack => Boolean(st) && !stackMounted(map, st as FrameStack),
+      );
+      if (!missing.length) return;
       mountingRef.current = true;
       activeStepRef.current = { cloud: -1, radar: -1 };
-      void mountStack(map, stack, stepRef.current)
-        .catch(() => undefined)
-        .finally(() => {
-          mountingRef.current = false;
-          setStackGen((g) => g + 1);
-        });
+      void (async () => {
+        for (const st of missing) await mountStack(map, st, -1).catch(() => undefined);
+      })().finally(() => {
+        mountingRef.current = false;
+        setStackGen((g) => g + 1);
+      });
     };
     // Diffed setStyle() (basemap toggle) strips our layers without firing style.load, so also watch styledata.
     map.on("style.load", remount);
@@ -1347,12 +1449,13 @@ export function MapCanvas({
     const wantRadar =
       showRadarTiles && (isLive || !dryClear) && (activeLayer === "radar" || activeLayer === "flood" || showGoes);
     const want: Record<StackKind, boolean> = { cloud: showGoes, radar: wantRadar };
+    const ns = nsOf(stack.key);
     for (const kind of STACK_KINDS) {
       const prev = activeStepRef.current[kind];
-      if (prev >= 0 && prev !== step && map.getLayer(stepLayerId(kind, prev))) {
-        map.setPaintProperty(stepLayerId(kind, prev), "raster-opacity", 0);
+      if (prev >= 0 && prev !== step && map.getLayer(stepLayerId(ns, kind, prev))) {
+        map.setPaintProperty(stepLayerId(ns, kind, prev), "raster-opacity", 0);
       }
-      map.setPaintProperty(stepLayerId(kind, step), "raster-opacity", want[kind] ? stepOpacity(kind) : 0);
+      map.setPaintProperty(stepLayerId(ns, kind, step), "raster-opacity", want[kind] ? stepOpacity(kind) : 0);
       activeStepRef.current[kind] = step;
     }
   }, [currentHour, stackGen, isLive, showGoes, showRadarTiles, dryClear, activeLayer]);
@@ -1854,6 +1957,24 @@ export function MapCanvas({
       }
     };
   }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !viewRequest) return;
+    const preset = {
+      conus: { center: CONUS_CENTER, zoom: ZOOM_CONUS },
+      tri: { center: NYC_CENTER, zoom: ZOOM_TRISTATE },
+      nyc: { center: NYC_CENTER, zoom: ZOOM_NYC },
+    }[viewRequest.preset];
+    map.flyTo({
+      center: preset.center as [number, number],
+      zoom: viewRequest.zoom ?? preset.zoom,
+      pitch: viewRequest.pitch ?? 0,
+      bearing: 0,
+      duration: 1600,
+      essential: true,
+    });
+  }, [viewRequest?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fly-to requests (Triage row click / Inspect 3D Block): one flyTo per nonce.
   const assetsRef = useRef(assets);
