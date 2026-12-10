@@ -578,7 +578,8 @@ def assimilate_live_observations(
         depth = float(cam.get("estimated_depth_m") or 0.0)
         lon = cam.get("lon")
         lat = cam.get("lat")
-        if lon is None or lat is None or depth < NOISE_FLOOR_M:
+        # A VLM-confirmed dry street (0 m) is a real observation too; only ungeolocated frames are skipped.
+        if lon is None or lat is None:
             continue
         rc = _lonlat_to_rc(float(lon), float(lat), bounds=bounds, shape=prior.shape)
         obs_vals.append(depth)

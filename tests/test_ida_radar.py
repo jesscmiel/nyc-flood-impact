@@ -134,8 +134,27 @@ def test_historical_frame_endpoint_serves_crisp_pngs_with_cache_bust(sid) -> Non
 
     c = TestClient(create_app())
     for layer in ("mrms_radar", "goes_ir"):
-        r = c.get(f"/api/historical/ida_2021/conus/{layer}/85.png", params={"v": "goes16-c13-v3"})
+        r = c.get(f"/api/historical/ida_2021/conus/{layer}/85.png", params={"v": "mrms-qpe-v3"})
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         im = np.asarray(Image.open(io.BytesIO(r.content)).convert("RGBA"))
         assert im.shape[:2] == (N.FRAME_OUT_HEIGHT, N.FRAME_OUT_WIDTH)
         assert (im[..., 3] > 0).mean() > 0.01
+
+
+def test_ne_filler_box_is_a_smooth_raised_cosine_feather() -> None:
+    """The NE spiral/stratiform filler weight has no hard rectangular border (2° raised-cosine taper)."""
+    lons = np.linspace(-125, -66, 1800, dtype=np.float32)
+    lats = np.linspace(24, 50, 1125, dtype=np.float32)
+    w = I.raised_cosine_box(lons, lats)
+    s, n, west, east = I.FILLER_BOX
+    assert w.shape == (1125, 1800) and float(w.min()) == 0.0 and float(w.max()) == pytest.approx(1.0)
+    iy = lambda la: int(np.argmin(abs(lats - la)))  # noqa: E731
+    ix = lambda lo: int(np.argmin(abs(lons - lo)))  # noqa: E731
+    assert w[iy(40.7), ix(-74.0)] == pytest.approx(1.0)  # NYC untouched → NYC pin unchanged
+    assert w[iy(s - 0.5), ix(-74.0)] == 0.0 and w[iy(40.7), ix(west - 0.5)] == 0.0  # zero outside the box
+    assert 0.0 < w[iy(s + 1.0), ix(-74.0)] < 1.0  # inside the taper band
+    # max step between neighbouring pixels ≤ analytic raised-cosine slope (π/2 per taper) × pixel size (+ slack)
+    dlat, dlon = float(lats[1] - lats[0]), float(lons[1] - lons[0])
+    lim = (math.pi / 2.0) / I.FILLER_TAPER_DEG
+    assert float(np.abs(np.diff(w, axis=0)).max()) <= lim * dlat * 1.05
+    assert float(np.abs(np.diff(w, axis=1)).max()) <= lim * dlon * 1.05

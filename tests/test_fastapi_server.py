@@ -169,6 +169,7 @@ def test_api_config_and_street_photoreal() -> None:
             "facade_style": "red_brick",
             "water_depth_m": 0.45,
             "rain_mmhr": 20,
+            "allow_procedural": True,
         },
     )
     assert r.status_code == 200, r.text[:400]

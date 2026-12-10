@@ -2837,7 +2837,7 @@ def _ida_nyc_target_series() -> list[float] | None:
     return None
 
 
-IDA_CUBE_VERSION = "mrms-qpe-v2+goes16-c13-v3"
+IDA_CUBE_VERSION = "mrms-qpe-v3+goes16-c13"
 
 
 def build_ida_2021_conus_cube(*, n_steps: int = IDA_N_STEPS, target_nyc_mmhr_hourly: list[float] | None = None) -> dict[str, Any]:

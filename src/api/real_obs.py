@@ -313,3 +313,147 @@ def residual_inputs(
         except LookupError:
             pass
     return {"floodnet": floodnet, "tides": tides, "cosmos": cosmos, "when_utc": when.isoformat()}
+
+
+# ── Ida hindcast ensemble spread vs observed ground truth (Validate drawer) ─────
+
+SCENARIO_IDS = ("S01", "S02", "S03", "S04", "S05", "S06", "S07")
+QUANTILE_IDS = ("P10", "P50", "P90")
+_ENSEMBLE_CACHE: dict[int, dict[str, Any]] = {}
+
+
+def _hourly_scale(data: dict[str, Any]) -> np.ndarray:
+    """SFINCS hourly depth time course, re-zeroed at T+0 — identical to ``build_dense_historical_cells``."""
+    from api.server import _hour_scales_from
+
+    hs = np.asarray(_hour_scales_from(data), dtype=np.float64)[:25]
+    hs = np.clip((hs - hs[0]) / max(1.0 - hs[0], 1e-6), 0.0, None)
+    return hs / max(float(hs.max()), 1e-6)
+
+
+def _floodnet_hourly_obs(sensor_ids: list[str]) -> np.ndarray:
+    """(25, n_sensors) real FloodNet depth (m) each hour; 0 when the sensor is not in a flood event."""
+    from telemetry.live_ingestion import fetch_floodnet_real
+
+    out = np.zeros((25, len(sensor_ids)), dtype=np.float64)
+    for h in range(25):
+        reads = {r.sensor_id: r.observed_depth_m for r in fetch_floodnet_real(IDA_T0 + timedelta(hours=h), live=False)}
+        for j, sid in enumerate(sensor_ids):
+            out[h, j] = float(reads.get(sid, 0.0))
+    return out
+
+
+def _reports_per_hour(reports: dict[str, Any]) -> list[int]:
+    counts = [0] * 25
+    for f in (reports or {}).get("features") or []:
+        raw = str((f.get("properties") or {}).get("created_date") or "")
+        try:
+            has_tz = raw.endswith("Z") or (len(raw) > 19 and raw[19] in "+-")
+            t = datetime.fromisoformat(raw.replace("Z", "+00:00") if has_tz else raw + "-04:00")
+        except ValueError:
+            continue
+        h = int((t.astimezone(timezone.utc) - IDA_T0).total_seconds() // 3600)
+        if 0 <= h < 25:
+            counts[h] += 1
+    return counts
+
+
+def ida_ensemble_verification(sewer_clogging: int = 0) -> dict[str, Any]:
+    """P10/P50/P90 × S01–S07 Ida hindcast envelope vs observed rain (MRMS), FloodNet depth and 311 reports.
+
+    Members use exactly the scene physics: rain = Earth-2 quantile series; depth at each FloodNet sensor =
+    SFINCS peak raster × quantile scale × GI (S06) × sewer gain × SFINCS hourly scale. Nothing is fitted to obs.
+    """
+    key = int(sewer_clogging)
+    if key in _ENSEMBLE_CACHE:
+        return _ENSEMBLE_CACHE[key]
+    from api.server import _load_raw_product_scene, _quantile_series
+    from app.data_bridge import GI_DEPTH_REDUCTION, PERCENTILE_SCALE
+    from forcing.live_stormscope import sewer_blockage_gain
+    from forecast.ida_radar import load_mrms_canvas_rates, mrms_nyc_box_mean
+    from forecast.stormscope_nowcast import CONUS_EAST, CONUS_NORTH, CONUS_SOUTH, CONUS_WEST, GEN_PNG_HEIGHT, GEN_PNG_WIDTH
+    from ingestion.nyc_311 import load_ida_2021_311
+
+    data = _load_raw_product_scene(event_id="ida_2021", scenario="S01", quantile="P50", hour=14)
+    forcing = data.get("earth2_forcing") or {}
+    hs = _hourly_scale(data)
+    gain = float(sewer_blockage_gain(float(sewer_clogging)))
+
+    # observed: MRMS NYC-box hourly QPE (file k = accumulation ending T0 + k h)
+    lons = np.linspace(CONUS_WEST, CONUS_EAST, GEN_PNG_WIDTH, dtype=np.float32)
+    lats = np.linspace(CONUS_SOUTH, CONUS_NORTH, GEN_PNG_HEIGHT, dtype=np.float32)
+    mrms = np.asarray(mrms_nyc_box_mean(load_mrms_canvas_rates(lons, lats), lons, lats), dtype=np.float64)[:25]
+    obs_rain_in = mrms / 25.4
+
+    peaks = _ida_floodnet_peaks()
+    arr, _land, b = _ida_peak_raster()
+    sids = [p["sensor_id"] for p in peaks]
+    raster_at = _sample_raster(arr, b, np.array([p["lon"] for p in peaks]), np.array([p["lat"] for p in peaks]))
+    obs_depth = _floodnet_hourly_obs(sids)  # (25, n)
+    reports = load_ida_2021_311(allow_network=False)
+    rep_h = _reports_per_hour(reports)
+
+    csi_cache: dict[float, dict[str, Any]] = {}
+    members = []
+    for sc in SCENARIO_IDS:
+        gi = (1.0 - GI_DEPTH_REDUCTION) if sc == "S06" else 1.0
+        for q in QUANTILE_IDS:
+            rain = np.asarray((_quantile_series(forcing.get("rain_mm_hr"), q) or [0.0] * 25)[:25], dtype=np.float64)
+            rain = np.pad(rain, (0, max(0, 25 - rain.size)))[:25] / 25.4
+            scale = float(PERCENTILE_SCALE.get(q, 1.0)) * gi * gain
+            mod_depth = raster_at[None, :] * scale * hs[:, None]  # (25, n)
+            if round(scale, 6) not in csi_cache:
+                v = validate_real([], reports, event_id="ida_2021", mode="historical", depth_scale=scale)
+                csi_cache[round(scale, 6)] = {k: v.get(k) for k in ("csi_0_05", "csi_0_15", "csi_0_5", "pod_0_15", "far_0_15")}
+            err_r = rain - obs_rain_in
+            pk_mod, pk_obs = mod_depth.max(0), np.asarray([p["obs_peak_m"] for p in peaks])
+            members.append(
+                {
+                    "scenario": sc,
+                    "quantile": q,
+                    "depth_scale": round(scale, 4),
+                    "rain_in_hr": [round(float(x), 4) for x in rain],
+                    "depth_max_sensor_m": [round(float(x), 4) for x in mod_depth.max(1)],
+                    "metrics": {
+                        "rain_rmse_in_hr": round(float(np.sqrt(np.mean(err_r**2))), 4),
+                        "rain_bias_in_hr": round(float(np.mean(err_r)), 4),
+                        "depth_rmse_m": round(float(np.sqrt(np.mean((mod_depth - obs_depth) ** 2))), 4),
+                        "depth_bias_m": round(float(np.mean(mod_depth - obs_depth)), 4),
+                        "peak_depth_rmse_m": round(float(np.sqrt(np.mean((pk_mod - pk_obs) ** 2))), 4),
+                        "peak_depth_bias_m": round(float(np.mean(pk_mod - pk_obs)), 4),
+                        **csi_cache[round(scale, 6)],
+                    },
+                }
+            )
+
+    def env(field: str) -> dict[str, list[float]]:
+        a = np.asarray([m[field] for m in members])
+        p50 = np.asarray([m[field] for m in members if m["quantile"] == "P50" and m["scenario"] == "S01"])[0]
+        return {"lo": [round(float(x), 4) for x in a.min(0)], "p50": [round(float(x), 4) for x in p50],
+                "hi": [round(float(x), 4) for x in a.max(0)]}
+
+    out = {
+        "event_id": "ida_2021",
+        "t0_utc": IDA_T0.isoformat(),
+        "hours": list(range(25)),
+        "sewer_clogging": key,
+        "observed": {
+            "rain_in_hr": [round(float(x), 4) for x in obs_rain_in],
+            "rain_source": "NOAA MRMS MultiSensor QPE 1H Pass1, NYC-box mean (archived GRIB2)",
+            "floodnet_max_depth_m": [round(float(x), 4) for x in obs_depth.max(1)],
+            "floodnet_sensors": [{**p, "obs_peak_m": round(p["obs_peak_m"], 3), "model_raster_m": round(float(r), 3)} for p, r in zip(peaks, raster_at)],
+            "depth_source": "FloodNet NYC flood-event depth series (5 sensors flooding during Ida)",
+            "reports_311_per_hour": rep_h,
+            "reports_311_total": int(sum(rep_h)),
+            "reports_source": "NYC 311 (erm2-nwe9) flood/sewer complaints, Sept 1–2 2021",
+        },
+        "envelope": {"rain_in_hr": env("rain_in_hr"), "depth_max_sensor_m": env("depth_max_sensor_m")},
+        "members": members,
+        "notes": [
+            "Envelope = min/max over P10/P50/P90 × S01–S07; centre line = S01 P50 (the verified hindcast baseline).",
+            "S01–S05 and S07 share identical forcing and physics; only S06 (green infrastructure, −28 % depth) differs.",
+            "P99 is not an available ensemble member (Earth-2 archive provides P10/P50/P90).",
+        ],
+    }
+    _ENSEMBLE_CACHE[key] = out
+    return out

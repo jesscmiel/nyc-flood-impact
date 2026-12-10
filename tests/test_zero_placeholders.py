@@ -253,5 +253,79 @@ def test_ida_cloud_layer_is_served_from_the_real_goes_snapshot() -> None:
         (__import__("pathlib").Path(__file__).resolve().parents[1] / "outputs/nowcast/icechunk_repo/ida_2021_meta.json").read_text()
     )
     assert meta["radar_version"] == IDA_CUBE_VERSION and "GOES-16" in meta["cloud_source"] or "goes16" in meta["cloud_source"].lower()
-    r = _client().get("/api/historical/ida_2021/conus/goes_ir/85.png", params={"v": "goes16-c13-v3"})
+    r = _client().get("/api/historical/ida_2021/conus/goes_ir/85.png", params={"v": "mrms-qpe-v3"})
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+
+
+# ── Validate drawer: Ida hindcast ensemble spread vs observations ───────────
+def test_ensemble_verification_is_computed_from_real_observations() -> None:
+    r = _client().get("/api/validation/ensemble", params={"sewer_clogging": 0})
+    assert r.status_code == 200, r.text[:300]
+    d = r.json()
+    obs = d["observed"]
+    assert len(d["hours"]) == 25 and len(obs["rain_in_hr"]) == 25
+    assert int(np.argmax(obs["rain_in_hr"])) == 14  # real MRMS NYC peak hour (02Z Sept 2)
+    assert max(obs["rain_in_hr"]) > 1.0  # >1 in/hr observed during Ida's peak hour
+    assert int(np.argmax(obs["reports_311_per_hour"])) == 14 and obs["reports_311_total"] > 1000
+    assert max(obs["floodnet_max_depth_m"]) == pytest.approx(0.872, abs=0.02)
+    assert {m["quantile"] for m in d["members"]} == {"P10", "P50", "P90"}
+    assert {m["scenario"] for m in d["members"]} == {f"S0{i}" for i in range(1, 8)}
+    env = d["envelope"]["depth_max_sensor_m"]
+    assert all(lo <= p <= hi for lo, p, hi in zip(env["lo"], env["p50"], env["hi"]))
+    by = {(m["scenario"], m["quantile"]): m for m in d["members"]}
+    assert by[("S02", "P50")]["depth_max_sensor_m"] == by[("S01", "P50")]["depth_max_sensor_m"]  # label-only scenarios
+    assert max(by[("S06", "P50")]["depth_max_sensor_m"]) < max(by[("S01", "P50")]["depth_max_sensor_m"])  # GI
+    m = by[("S01", "P50")]["metrics"]
+    assert m["rain_rmse_in_hr"] > 0 and m["peak_depth_rmse_m"] > 0 and 0 <= m["csi_0_15"] <= 1
+    assert any("P99" in n for n in d["notes"])
+
+
+# ── Removed stand-ins: photoreal, weather, camera assets, block buildings ──────
+def test_photoreal_procedural_stand_in_requires_explicit_opt_in(monkeypatch) -> None:
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    for k in ("NVIDIA_API_KEY", "NGC_API_KEY", "COSMOS_TRANSFER_URL"):
+        monkeypatch.delenv(k, raising=False)
+    buf = BytesIO()
+    Image.new("RGB", (32, 32), (30, 60, 90)).save(buf, format="PNG")
+    uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    r = _client().post("/api/street/photoreal", json={"canvas_png_b64": uri})
+    assert r.status_code == 503 and r.json()["error_type"] == "CosmosTransferUnavailable"
+
+
+def test_weather_live_failure_is_503_not_canned_dry_weather(monkeypatch) -> None:
+    import forcing.live_stormscope as LS
+
+    def boom(*a, **k):
+        raise ConnectionError("NWS unreachable")
+
+    monkeypatch.setattr(LS, "fetch_live_nyc_conditions", boom)
+    r = _client().get("/api/weather/live")
+    assert r.status_code == 503, r.text[:300]
+    body = r.json()
+    assert body["ok"] is False and "NWS unreachable" in body["error"] and "temp_c" not in body
+
+
+def test_classified_assets_have_no_hard_coded_camera_depths() -> None:
+    import api.server as S
+
+    scene = {"playback": {"hour_scales": [1.0] * 25}}
+    assert [a for a in S._classify_assets(scene) if a["type"] == "cosmos_cam"] == []
+
+
+def test_dry_cosmos_observation_is_assimilated_and_store_merges_cameras(tmp_path, monkeypatch) -> None:
+    import vision.cosmos_frames as F
+
+    monkeypatch.setattr(F, "OBS_DIR", tmp_path)
+    F.record_observations("live", [{"camera_id": "a", "lon": -74.0, "lat": 40.7, "estimated_depth_m": 0.0}])
+    F.record_observations("live", [{"camera_id": "b", "lon": -73.95, "lat": 40.75, "estimated_depth_m": 0.3}])
+    assert {o["camera_id"] for o in F.recent_observations("live")} == {"a", "b"}
+
+
+def test_block_scene_never_serves_synthetic_buildings() -> None:
+    d = _client().get("/api/block", params={"lon": -73.989, "lat": 40.674, "hour": 14}).json()
+    assert "synthetic" not in str(d.get("source")) and not str(d.get("source")).endswith("+fill")
+    assert not any(str(b.get("bin", "")).startswith("SYN") for b in d.get("buildings") or [])

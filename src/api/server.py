@@ -126,6 +126,7 @@ class StreetPhotorealRequest(BaseModel):
     model_id: str = "nvidia/Cosmos-Transfer2.5-2B"
     hour: int = 14
     event_id: str = "ida_2021"
+    allow_procedural: bool = False  # procedural Sim-to-Real stand-in only when explicitly requested
 
 
 class StreetDepthFloodRequest(BaseModel):
@@ -1289,29 +1290,8 @@ def _classify_assets(scene: dict[str, Any]) -> list[dict[str, Any]]:
     add_fc(scene.get("reports_311"), "sensor_311")
     add_fc(scene.get("floodnet"), "floodnet")
 
-    # Cosmos cameras
-    try:
-        from vision.cosmos_transit_monitor import list_transit_cameras
-
-        for cam in list_transit_cameras():
-            peak = float(cam.get("peak_depth_m") or 0.3)
-            out.append(
-                {
-                    "id": cam["id"],
-                    "type": "cosmos_cam",
-                    "name": cam.get("label") or cam["id"],
-                    "lon": cam.get("lon"),
-                    "lat": cam.get("lat"),
-                    "peak_depth_m": peak,
-                    "hourly_depth_m": hourly(peak),
-                    "status_at_peak": (
-                        "compromised" if peak > 0.50 else "warning" if peak >= 0.15 else "operational"
-                    ),
-                    "properties": cam,
-                }
-            )
-    except Exception:
-        pass
+    # (Cosmos camera presets used to be injected here with hard-coded peak depths and synthetic hourly curves;
+    #  removed — camera depth only ever comes from real Cosmos-Reason2-2B observations.)
     return out
 
 
@@ -1547,32 +1527,11 @@ def create_app() -> FastAPI:
                 )
             )
         except Exception as exc:
-            logger.exception("weather live fallback")
+            logger.exception("weather live unavailable")
+            # No canned "dry 41 °F / tide 0.55 m" stand-in: the pill must show that live telemetry failed.
             return JSONResponse(
-                {
-                    "ok": True,
-                    "mode": "live",
-                    "header": "LIVE · KOKX / BATTERY PARK",
-                    "temp_c": 5.0,
-                    "temp_f": 41.0,
-                    "short_forecast": "NWS KOKX",
-                    "humidity_pct": None,
-                    "wind_mps": None,
-                    "wind_dir_deg": None,
-                    "qpf_mmhr": 0.0,
-                    "qpf_in_hr": 0.0,
-                    "qpf_hourly": [0.0] * 13,
-                    "observed_tide_m": 0.55,
-                    "tide_ft": 1.8,
-                    "nws_headline": "NWS KOKX + NOAA Battery Park telemetry",
-                    "dry_clear": True,
-                    "radar_dbz_now": 0.0,
-                    "alerts": [],
-                    "source": "nws_kokx_noaa_fallback",
-                    "obs_station": "KNYC",
-                    "radar_station": "KOKX",
-                    "error": str(exc)[:160],
-                }
+                status_code=503,
+                content={"ok": False, "mode": "live", "source": "unavailable", "error": f"{type(exc).__name__}: {exc}"[:240]},
             )
 
     @app.get("/api/tiles/{mode}/{run_or_scenario}/{layer}/{step}/{z}/{x}/{y}.png")
@@ -1861,6 +1820,16 @@ def create_app() -> FastAPI:
             logger.exception("snapshot frame failed")
             raise HTTPException(status_code=500, detail=str(exc)[:240]) from exc
 
+    @app.get("/api/validation/ensemble")
+    def validation_ensemble(sewer_clogging: int = Query(0, ge=0, le=100)) -> JSONResponse:
+        """Ida hindcast ensemble spread (P10/P50/P90 × S01–S07) vs observed rain, FloodNet depth and 311."""
+        try:
+            from api.real_obs import ida_ensemble_verification
+
+            return JSONResponse(_sanitize_json_values(ida_ensemble_verification(sewer_clogging)))
+        except Exception as exc:
+            return _api_error(exc)
+
     @app.get("/api/311/flood")
     def flood_311(allow_network: bool = Query(True)) -> JSONResponse:
         try:
@@ -1927,7 +1896,7 @@ def create_app() -> FastAPI:
         try:
             from digital_twin.block_scene_builder import build_block_scene
 
-            # Prefer live NYC Open Data footprints; offline synthetic is location-seeded
+            # Live NYC Open Data / cached footprints only (no location-seeded synthetic buildings)
             scene = _load_raw_product_scene(event_id=event_id, scenario="S01", quantile="P50", hour=hour)
             if isinstance(scene.get("config"), dict):
                 scene = dict(scene)
@@ -1940,7 +1909,7 @@ def create_app() -> FastAPI:
                 root=REPO_ROOT,
                 scene=scene,
                 allow_socrata=True,
-                allow_synthetic=True,
+                allow_synthetic=False,
                 radius_m=180.0,
             )
             # Hour-synced water level for Street View
@@ -1974,6 +1943,15 @@ def create_app() -> FastAPI:
                 rain_mmhr=body.rain_mmhr,
                 model_id=body.model_id,
             )
+            if str(result.get("source", "")).startswith("procedural") and not body.allow_procedural:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "error": "Cosmos Transfer 2.5 is not configured on this machine (no NVIDIA_API_KEY / "
+                        "COSMOS_TRANSFER_URL); the procedural stand-in is disabled unless allow_procedural=true",
+                        "error_type": "CosmosTransferUnavailable",
+                    },
+                )
             return JSONResponse(_sanitize_json_values(result))
         except HTTPException:
             raise
@@ -2108,6 +2086,7 @@ def create_app() -> FastAPI:
         )
         from vision.cosmos_transit_monitor import (
             _best_exterior_flood_frame_index,
+            _hazard_for_depth,
             analyze_video_frames,
             list_cosmos_models,
             resolve_cosmos_model,
@@ -2177,19 +2156,21 @@ def create_app() -> FastAPI:
         # Only geotagged live DOT-camera results feed assimilation / map pins.
         if mode == "live" and acq.get("dot_camera"):
             dc = acq["dot_camera"]
-            record_observations(
-                "live",
-                [
-                    {
-                        "camera_id": dc["id"], "lon": dc["longitude"], "lat": dc["latitude"],
-                        "estimated_depth_m": d.estimated_depth_m, "confidence": d.confidence,
-                        "hazard_class": d.hazard_class, "label": dc["name"], "mode": "street",
-                        "route": None, "source": d.source,
-                    }
-                    for d in dets
-                    if d.hazard_class != "REJECTED_NON_STREET" and d.estimated_depth_m >= 0.05
-                ],
-            )
+            valid = [d for d in dets if d.hazard_class != "REJECTED_NON_STREET"]
+            if valid:  # one observation per camera: median depth over the real frames
+                med = float(np.median([d.estimated_depth_m for d in valid]))
+                record_observations(
+                    "live",
+                    [
+                        {
+                            "camera_id": dc["id"], "lon": dc["longitude"], "lat": dc["latitude"],
+                            "estimated_depth_m": round(med, 3),
+                            "confidence": round(float(np.mean([d.confidence for d in valid])), 3),
+                            "hazard_class": _hazard_for_depth(med), "label": dc["name"], "mode": "street",
+                            "route": None, "source": "cosmos_reason2_2b_vlm", "n_frames": len(valid),
+                        }
+                    ],
+                )
         status = {
             "source_type": acq["source_type"],
             "video_title": acq["source_label"],
@@ -2286,6 +2267,23 @@ def create_app() -> FastAPI:
             )
         except ValueError as exc:
             return _api_error(exc, status_code=400)
+        except Exception as exc:
+            return _api_error(exc, status_code=503)
+
+    @app.post("/api/cosmos/assimilate")
+    def cosmos_assimilate(body: CosmosAnalyzeRequest) -> JSONResponse:
+        """Nudge the live flood field with the fresh, geotagged Cosmos-Reason2-2B DOT-camera observations."""
+        try:
+            if body.event_id != "live":
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": "archived Ida footage is not geotagged, so it cannot be assimilated", "assimilated": False},
+                )
+            obs = _cosmos_real_obs("live")
+            scene = _load_scene_dict(event_id="live", scenario="S01", quantile="P50", hour=0, mode="live")
+            out = _assimilate_real_with_timeout(list(scene.get("flood_cells") or []), event_id="live", mode="live", step=0)
+            out["cosmos_observations"] = obs
+            return JSONResponse(_sanitize_json_values(out))
         except Exception as exc:
             return _api_error(exc, status_code=503)
 

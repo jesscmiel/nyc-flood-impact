@@ -7,15 +7,15 @@ import type {
   SewerClog,
 } from "@/lib/types";
 
-const SCENARIOS: ScenarioId[] = ["S01", "S02", "S03", "S04", "S05", "S06", "S07"];
 const QUANTILES: Quantile[] = ["P10", "P50", "P90"];
 const SEWER: SewerClog[] = [0, 30, 60];
 
 export interface TopBarProps {
   eventMode: EventMode;
   onEventMode: (m: EventMode) => void;
+  /** Historical replay is pinned to the verified Ida hindcast baseline; S01–S07 spread lives in Validate. */
   scenario: ScenarioId;
-  onScenario: (s: ScenarioId) => void;
+  onScenario?: (s: ScenarioId) => void;
   quantile: Quantile;
   onQuantile: (q: Quantile) => void;
   sewer: SewerClog;
@@ -50,7 +50,6 @@ export function TopBar({
   eventMode,
   onEventMode,
   scenario,
-  onScenario,
   quantile,
   onQuantile,
   sewer,
@@ -100,50 +99,44 @@ export function TopBar({
       </div>
 
       {historical ? (
-        <div className="desk-seg flex flex-wrap" role="group" aria-label="Scenario">
-          {SCENARIOS.map((s) => (
-            <button
-              key={s}
-              type="button"
-              className="desk-seg-btn font-mono"
-              data-active={scenario === s}
-              onClick={() => onScenario(s)}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
+        <span
+          className="shrink-0 rounded border border-cyan-500/30 bg-slate-950/70 px-1.5 py-1 font-mono text-[10px] text-cyan-100"
+          title="Verified Ida hindcast baseline (scenario spread is in Validate)"
+          data-testid="hindcast-chip"
+        >
+          Ida hindcast · {scenario}
+        </span>
       ) : null}
 
       {historical ? (
-        <div className="desk-seg" role="group" aria-label="Quantile">
-          {QUANTILES.map((q) => (
-            <button
-              key={q}
-              type="button"
-              className="desk-seg-btn font-mono"
-              data-active={quantile === q}
-              onClick={() => onQuantile(q)}
-            >
-              {q}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
-      {historical ? (
-        <div className="desk-seg" role="group" aria-label="Sewer clogging">
-          {SEWER.map((v) => (
-            <button
-              key={v}
-              type="button"
-              className="desk-seg-btn font-mono"
-              data-active={sewer === v}
-              onClick={() => onSewer(v)}
-            >
-              Sewer {v}%
-            </button>
-          ))}
+        <div className="flex shrink-0 flex-nowrap items-center gap-1" data-testid="hindcast-controls">
+          <div className="desk-seg !gap-0" role="group" aria-label="Quantile">
+            {QUANTILES.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className="desk-seg-btn !px-1.5 font-mono text-[10px]"
+                data-active={quantile === q}
+                onClick={() => onQuantile(q)}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+          <div className="desk-seg !gap-0" role="group" aria-label="Sewer clogging">
+            <span className="px-1 font-mono text-[10px] text-slate-500">Sewer</span>
+            {SEWER.map((v) => (
+              <button
+                key={v}
+                type="button"
+                className="desk-seg-btn !px-1.5 font-mono text-[10px]"
+                data-active={sewer === v}
+                onClick={() => onSewer(v)}
+              >
+                {v}%
+              </button>
+            ))}
+          </div>
         </div>
       ) : null}
 

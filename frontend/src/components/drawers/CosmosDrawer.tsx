@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Loader2, X } from "lucide-react";
-import { cosmosAnalyze } from "@/lib/api";
+import { cosmosAnalyze, cosmosAssimilate } from "@/lib/api";
 import type { CosmosAnalyzeResult, CosmosDetection, CosmosModelId } from "@/lib/types";
 
 export interface CosmosDrawerProps {
@@ -24,6 +24,22 @@ export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
   const [error, setError] = useState<string | null>(null);
   const [frameIdx, setFrameIdx] = useState(0);
   const [cotOpen, setCotOpen] = useState(false);
+  const [assim, setAssim] = useState<string | null>(null);
+  const [assimBusy, setAssimBusy] = useState(false);
+
+  async function runAssimilate() {
+    setAssimBusy(true);
+    setAssim(null);
+    try {
+      const r = await cosmosAssimilate(eventId);
+      const src = r.sources ? JSON.stringify(r.sources) : "";
+      setAssim(r.assimilated ? `${r.rmse_badge} · ${src} · diagnostic (not applied to cells)` : r.reason || r.error || "no observations");
+    } catch (e) {
+      setAssim(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAssimBusy(false);
+    }
+  }
 
   const detections = result?.detections ?? [];
   const active: CosmosDetection | undefined = detections[frameIdx] ?? detections[0];
@@ -276,14 +292,31 @@ export function CosmosDrawer({ hour, onClose, eventId }: CosmosDrawerProps) {
                   </pre>
                 ) : null}
 
-                <p className="font-mono text-cyan-300">
-                  Depth {Number(active.estimated_depth_m ?? 0).toFixed(2)} m ·{" "}
-                  {active.passability || active.hazard_class || "—"}
+                <p className="font-mono text-cyan-300" data-testid="cosmos-depth">
+                  Detected depth {Number(active.estimated_depth_m ?? 0).toFixed(2)} m · confidence{" "}
+                  {Number(active.confidence ?? 0).toFixed(2)} · {active.passability || active.hazard_class || "—"}
+                  {result?.inference ? ` · ${result.inference.model_id} ${result.inference.ms_per_frame?.toFixed(0)} ms/frame` : ""}
                 </p>
 
-                <button type="button" className="desk-btn desk-btn-primary w-full justify-center">
-                  Assimilate Video Depth into SFINCS Nowcast
+                <button
+                  type="button"
+                  className="desk-btn desk-btn-primary w-full justify-center disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={assimBusy || !result?.inference?.geotagged}
+                  title={
+                    result?.inference?.geotagged
+                      ? "Nudge the live flood field with this camera's Cosmos-Reason2-2B depth (plus NOAA tide + FloodNet)"
+                      : "Archived Ida footage is not geotagged — only live NYC DOT camera results can be assimilated"
+                  }
+                  onClick={() => void runAssimilate()}
+                >
+                  {assimBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  Assimilate Video Depth into Live Nowcast
                 </button>
+                {assim ? (
+                  <p className="font-mono text-[10px] text-slate-300" data-testid="cosmos-assimilate-result">
+                    {assim}
+                  </p>
+                ) : null}
               </>
             ) : null}
           </>

@@ -420,6 +420,7 @@ export interface CosmosAnalyzeResult {
     n_frames?: number;
     source_type?: string;
     source_label?: string;
+    geotagged?: boolean;
     vram_peak_mib?: number;
     vram_release?: { released?: boolean; freed_mib?: number };
     gpu_after_release?: { vram_used_mib?: number };
@@ -529,4 +530,40 @@ export interface DispatchRouteOverlay {
   eta_min: number;
   coordinates: number[][];
   color: [number, number, number, number];
+}
+export interface EnsembleMember {
+  scenario: string;
+  quantile: string;
+  depth_scale: number;
+  rain_in_hr: number[];
+  depth_max_sensor_m: number[];
+  metrics: {
+    rain_rmse_in_hr: number;
+    rain_bias_in_hr: number;
+    depth_rmse_m: number;
+    depth_bias_m: number;
+    peak_depth_rmse_m: number;
+    peak_depth_bias_m: number;
+    csi_0_05?: number;
+    csi_0_15?: number;
+    csi_0_5?: number;
+  };
+}
+
+export interface EnsembleVerification {
+  event_id: string;
+  hours: number[];
+  observed: {
+    rain_in_hr: number[];
+    floodnet_max_depth_m: number[];
+    floodnet_sensors: { sensor_id: string; obs_peak_m: number; model_raster_m: number }[];
+    reports_311_per_hour: number[];
+    reports_311_total: number;
+  };
+  envelope: {
+    rain_in_hr: { lo: number[]; p50: number[]; hi: number[] };
+    depth_max_sensor_m: { lo: number[]; p50: number[]; hi: number[] };
+  };
+  members: EnsembleMember[];
+  notes: string[];
 }

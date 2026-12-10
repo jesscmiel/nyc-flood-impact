@@ -56,6 +56,79 @@ const LIVE_STEPS = 37;
 const HIST_STEPS = 145;
 const PRELOAD_CONCURRENCY = 8;
 const STEP_OPACITY = 0.88;
+/** Radar & Precip: vivid at CONUS/regional zoom, tapering at NYC street level so infrastructure stays legible. */
+const RADAR_ZOOM_OPACITY: maplibregl.ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 9, 0.72, 13, 0.25];
+const OVERLAY_HALO = "#090d16";
+/** Infrastructure that can be "compromised" (sensors / 311 points / GI are not). */
+const INFRA_TYPES = new Set(["building", "subway", "hospital", "substation"]);
+const ROAD_AMBER = "#ffb020";
+const ROAD_CRIMSON = "#ff2d55";
+const ASSET_CYAN = "#22e5ff";
+const COMPROMISED_ASSETS_SOURCE = "compromised-assets-geojson";
+const COMPROMISED_ASSETS_HALO = "compromised-assets-halo";
+const COMPROMISED_ASSETS_CORE = "compromised-assets-core";
+/** Infrastructure overlays that must always sit ABOVE the radar/cloud weather stack (bottom → top). */
+/**
+ * Invisible anchors for deck.gl 9 interleaved layer groups. deck keeps a group with ``beforeId`` directly beneath
+ * that layer, but forces a group without one to the very top on every "styledata" (fighting the label stack).
+ * flood bitmaps → under OVERLAY_ANCHOR; dispatch routes + 311 pins → under OVERLAY_TOP_ANCHOR.
+ */
+const OVERLAY_ANCHOR = "overlay-anchor";
+const OVERLAY_TOP_ANCHOR = "overlay-top-anchor";
+const deckGroup = (beforeId: string) => `deck-layer-group-before:${beforeId}`;
+const OVERLAY_ABOVE_WEATHER = [
+  deckGroup(OVERLAY_ANCHOR), // Flood Depth (deck BitmapLayers)
+  OVERLAY_ANCHOR,
+  COMPROMISED_ROADS_CASING, // Flooded arterials
+  COMPROMISED_ROADS_LAYER,
+  COMPROMISED_ASSETS_HALO, // Compromised assets / top breaches
+  COMPROMISED_ASSETS_CORE,
+  deckGroup(OVERLAY_TOP_ANCHOR), // dispatch routes + 311 reports (deck)
+  OVERLAY_TOP_ANCHOR,
+];
+
+function ensureOverlayAnchors(map: maplibregl.Map): void {
+  for (const id of [OVERLAY_ANCHOR, OVERLAY_TOP_ANCHOR]) {
+    if (map.getLayer(id)) continue;
+    try {
+      map.addLayer({ id, type: "background", layout: { visibility: "none" }, paint: { "background-opacity": 0 } });
+    } catch {
+      /* style not ready yet; retried on the next sync */
+    }
+  }
+}
+
+function stepOpacity(kind: StackKind): number | maplibregl.ExpressionSpecification {
+  return kind === "radar" ? RADAR_ZOOM_OPACITY : STEP_OPACITY;
+}
+
+const LABELS_ABOVE_WEATHER = ["boundary-country", "boundary-state", "road-network", "place-labels"];
+
+/**
+ * Make the present layers of ``ids`` the top of the style, in that order. No-op when they already are:
+ * moveLayer() marks the style dirty → the next frame fires "styledata", so unconditional moves inside a
+ * styledata handler repaint forever and the map never reaches "idle".
+ */
+function ensureTail(map: maplibregl.Map, ids: string[]): void {
+  const present = ids.filter((id) => map.getLayer(id));
+  if (!present.length) return;
+  const all = map.getLayersOrder(); // includes deck.gl interleaved "custom" layers (getStyle() omits them)
+  const tail = all.slice(all.length - present.length);
+  if (tail.length === present.length && tail.every((id, i) => id === present[i])) return;
+  for (const id of present) {
+    try {
+      map.moveLayer(id);
+    } catch {
+      /* style race */
+    }
+  }
+}
+
+/** Re-stack: weather rasters < flood/arterials/assets/breaches/311 < labels < 3D buildings. Idempotent. */
+function raiseOverlaysAboveWeather(map: maplibregl.Map): void {
+  ensureOverlayAnchors(map);
+  ensureTail(map, [...OVERLAY_ABOVE_WEATHER, ...LABELS_ABOVE_WEATHER, OSM_BUILDINGS_LAYER_ID]);
+}
 
 type StackKind = "cloud" | "radar";
 const STACK_KINDS: StackKind[] = ["cloud", "radar"];
@@ -82,8 +155,8 @@ function frameUrl(live: boolean, snapshotId: string | null, kind: StackKind, i: 
     return `/api/nowcast/snapshots/${encodeURIComponent(snapshotId || "")}/${layer}/${i * 10}.png`;
   }
   const layer = kind === "cloud" ? "goes_ir" : "mrms_radar";
-  // v=… busts the 24 h browser cache when the Ida radar/cloud cube is regenerated (MRMS-QPE v2 rebuild)
-  return `/api/historical/ida_2021/conus/${layer}/${i}.png?v=goes16-c13-v3`;
+  // v=… busts the 24 h browser cache when the Ida radar/cloud cube is regenerated (v3: feathered NE filler + GOES-16)
+  return `/api/historical/ida_2021/conus/${layer}/${i}.png?v=mrms-qpe-v3`;
 }
 
 const ESRI_FALLBACK_STYLE: maplibregl.StyleSpecification = buildBasemapStyle("satellite");
@@ -425,22 +498,7 @@ function layerBeforeBuildings(map: maplibregl.Map): string | undefined {
 
 /** Keep state borders / roads / place labels above weather rasters. */
 function enforceLabelStackAboveWeather(map: maplibregl.Map): void {
-  const aboveWeather = ["boundary-country", "boundary-state", "road-network", "place-labels"];
-  for (const id of aboveWeather) {
-    if (!map.getLayer(id)) continue;
-    try {
-      map.moveLayer(id);
-    } catch {
-      /* style race */
-    }
-  }
-  if (map.getLayer(OSM_BUILDINGS_LAYER_ID)) {
-    try {
-      map.moveLayer(OSM_BUILDINGS_LAYER_ID);
-    } catch {
-      /* ignore */
-    }
-  }
+  ensureTail(map, [...LABELS_ABOVE_WEATHER, OSM_BUILDINGS_LAYER_ID]);
 }
 
 /** Resolves once the style JSON exists (sources/layers can be added). Unlike "idle", this never waits on basemap tiles. */
@@ -488,7 +546,7 @@ async function mountStack(map: maplibregl.Map, stack: FrameStack, initialStep: n
         type: "raster",
         source: stepSourceId(kind, i),
         paint: {
-          "raster-opacity": i === initialStep ? STEP_OPACITY : 0,
+          "raster-opacity": i === initialStep ? stepOpacity(kind) : 0,
           "raster-fade-duration": 0,
           "raster-resampling": "linear",
         },
@@ -517,7 +575,7 @@ async function mountStack(map: maplibregl.Map, stack: FrameStack, initialStep: n
     }, 30_000);
     check();
   });
-  enforceLabelStackAboveWeather(map);
+  raiseOverlaysAboveWeather(map);
   enforceGroundPlaneOcclusion(map);
 }
 
@@ -811,6 +869,7 @@ export function MapCanvas({
       result.push(
         new BitmapLayer({
           id: "flood-raster-peak",
+          beforeId: OVERLAY_ANCHOR,
           image: flood.data_uri,
           bounds: bitmapBounds,
           opacity: 0.18,
@@ -826,6 +885,7 @@ export function MapCanvas({
         result.push(
           new BitmapLayer({
             id: "flood-smooth-512",
+            beforeId: OVERLAY_ANCHOR,
             image: uri,
             bounds: bitmapBounds,
             opacity: 0.82,
@@ -842,6 +902,7 @@ export function MapCanvas({
       result.push(
         new PathLayer<DispatchRouteOverlay>({
           id: "flood-dispatch-routes",
+          ...({ beforeId: OVERLAY_TOP_ANCHOR } as object), // interleaved-only prop, absent from PathLayer's generic typing
           data: dispatchRoutes.filter((d) => isValidStreetCenterline(d.coordinates as number[][])),
           getPath: (d) => d.coordinates as [number, number][],
           getColor: (d) => d.color,
@@ -862,6 +923,7 @@ export function MapCanvas({
       result.push(
         new ScatterplotLayer({
           id: "nyc-311-flood-pins",
+          beforeId: OVERLAY_TOP_ANCHOR,
           data: reports311,
           getPosition: (d: (typeof reports311)[number]) =>
             (d.geometry?.coordinates as [number, number]) || [0, 0],
@@ -895,7 +957,10 @@ export function MapCanvas({
   ]);
 
   const syncOverlay = useCallback(() => {
+    const m = mapRef.current;
+    if (m?.getStyle()) ensureOverlayAnchors(m); // deck groups need their beforeId anchors to exist first
     overlayRef.current?.setProps({ layers });
+    if (m?.getStyle()) raiseOverlaysAboveWeather(m);
     (window as unknown as { __deskDeckLayerIds?: string[] }).__deskDeckLayerIds = layers.map((l) => l.id);
   }, [layers]);
 
@@ -1138,7 +1203,7 @@ export function MapCanvas({
       if (prev >= 0 && prev !== step && map.getLayer(stepLayerId(kind, prev))) {
         map.setPaintProperty(stepLayerId(kind, prev), "raster-opacity", 0);
       }
-      map.setPaintProperty(stepLayerId(kind, step), "raster-opacity", want[kind] ? STEP_OPACITY : 0);
+      map.setPaintProperty(stepLayerId(kind, step), "raster-opacity", want[kind] ? stepOpacity(kind) : 0);
       activeStepRef.current[kind] = step;
     }
   }, [currentHour, stackGen, isLive, showGoes, showRadarTiles, dryClear, activeLayer]);
@@ -1259,8 +1324,8 @@ export function MapCanvas({
       }),
     };
     const in3d = viewMode === "3D";
-    const casingW = in3d ? 9 : 7;
-    const coreW = in3d ? 5 : 3.25;
+    const casingW = in3d ? 10 : 8;
+    const coreW = in3d ? 5 : 3.5;
     const apply = () => {
       try {
         if (map.getLayer("compromised-roads-vector")) {
@@ -1284,7 +1349,7 @@ export function MapCanvas({
             paint: {
               "line-width": casingW,
               "line-opacity": 0.92,
-              "line-color": "#020408",
+              "line-color": OVERLAY_HALO,
               "line-blur": 0.15,
             },
           });
@@ -1302,8 +1367,8 @@ export function MapCanvas({
                 "match",
                 ["get", "severity"],
                 "crimson",
-                "#ff3b30",
-                "#fbbf24",
+                ROAD_CRIMSON,
+                ROAD_AMBER,
               ],
             },
           });
@@ -1313,15 +1378,16 @@ export function MapCanvas({
         map.setLayoutProperty(COMPROMISED_ROADS_CASING, "visibility", vis);
         map.setLayoutProperty(COMPROMISED_ROADS_LAYER, "visibility", vis);
         map.setPaintProperty(COMPROMISED_ROADS_CASING, "line-width", casingW);
-        map.setPaintProperty(COMPROMISED_ROADS_CASING, "line-color", "#020408");
+        map.setPaintProperty(COMPROMISED_ROADS_CASING, "line-color", OVERLAY_HALO);
         map.setPaintProperty(COMPROMISED_ROADS_LAYER, "line-width", coreW);
         map.setPaintProperty(COMPROMISED_ROADS_LAYER, "line-color", [
           "match",
           ["get", "severity"],
           "crimson",
-          "#ff3b30",
-          "#fbbf24",
+          ROAD_CRIMSON,
+          ROAD_AMBER,
         ]);
+        raiseOverlaysAboveWeather(map);
         if (in3d && map.getLayer(OSM_BUILDINGS_LAYER_ID)) {
           try {
             map.moveLayer(COMPROMISED_ROADS_CASING, OSM_BUILDINGS_LAYER_ID);
@@ -1338,6 +1404,122 @@ export function MapCanvas({
     if (map.isStyleLoaded()) apply();
     else map.once("idle", apply);
   }, [assets, frameIdx, dryClear, viewMode]);
+
+  // Compromised assets (cyan/amber/crimson cores with #090d16 halos) + pulsing rings on the top breaches.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const breachIds = new Set(topBreaches.map((a) => a.id));
+    const compromised = dryClear
+      ? []
+      : (assets || []).filter(
+          (a) =>
+            INFRA_TYPES.has((a.type || "").toLowerCase()) &&
+            a.lon != null &&
+            a.lat != null &&
+            hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx) >= ASSET_THRESHOLD_M,
+        );
+    const fc = {
+      type: "FeatureCollection" as const,
+      features: compromised.map((a) => {
+        const d = hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx);
+        return {
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [Number(a.lon), Number(a.lat)] },
+          properties: {
+            id: a.id,
+            name: a.name,
+            depth_m: d,
+            severity: d > 0.5 ? "crimson" : d >= ROAD_CLOSURE_M ? "amber" : "cyan",
+            breach: breachIds.has(a.id) ? 1 : 0,
+          },
+        };
+      }),
+    };
+    const sevColor: maplibregl.ExpressionSpecification = [
+      "match",
+      ["get", "severity"],
+      "crimson",
+      ROAD_CRIMSON,
+      "amber",
+      ROAD_AMBER,
+      ASSET_CYAN,
+    ];
+    const apply = () => {
+      try {
+        if (!map.getSource(COMPROMISED_ASSETS_SOURCE)) {
+          map.addSource(COMPROMISED_ASSETS_SOURCE, { type: "geojson", data: fc });
+        } else {
+          (map.getSource(COMPROMISED_ASSETS_SOURCE) as maplibregl.GeoJSONSource).setData(fc);
+        }
+        if (!map.getLayer(COMPROMISED_ASSETS_HALO)) {
+          map.addLayer({
+            id: COMPROMISED_ASSETS_HALO,
+            type: "circle",
+            source: COMPROMISED_ASSETS_SOURCE,
+            paint: {
+              "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 5, 13, 9, 16, 12],
+              "circle-color": OVERLAY_HALO,
+              "circle-opacity": 0.95,
+            },
+          });
+        }
+        if (!map.getLayer(COMPROMISED_ASSETS_CORE)) {
+          map.addLayer({
+            id: COMPROMISED_ASSETS_CORE,
+            type: "circle",
+            source: COMPROMISED_ASSETS_SOURCE,
+            paint: {
+              "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 3, 13, 6, 16, 8],
+              "circle-color": sevColor,
+              "circle-stroke-color": "#f8fafc",
+              "circle-stroke-width": ["case", ["==", ["get", "breach"], 1], 1.25, 0],
+            },
+          });
+        }
+        const vis = compromised.length ? "visible" : "none";
+        for (const id of [COMPROMISED_ASSETS_HALO, COMPROMISED_ASSETS_CORE]) {
+          map.setLayoutProperty(id, "visibility", vis);
+        }
+        raiseOverlaysAboveWeather(map);
+      } catch (e) {
+        console.warn("compromised-assets layers:", e);
+      }
+    };
+    let cancelled = false;
+    void waitForStyle(map)
+      .then(() => {
+        if (!cancelled) apply();
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [assets, frameIdx, dryClear, topBreaches]);
+
+  // Pulsing rings on the top breaches: DOM markers animated by CSS (no per-frame style mutation).
+  const breachMarkersRef = useRef<maplibregl.Marker[]>([]);
+  useEffect(() => {
+    const map = mapRef.current;
+    for (const m of breachMarkersRef.current) m.remove();
+    breachMarkersRef.current = [];
+    if (!map || dryClear) return;
+    for (const a of topBreaches) {
+      if (a.lon == null || a.lat == null) continue;
+      const d = hourVal(a.depth_hourly ?? a.hourly_depth_m, frameIdx);
+      const el = document.createElement("div");
+      el.className = "breach-pulse";
+      el.style.setProperty("--breach-color", d > 0.5 ? ROAD_CRIMSON : d >= ROAD_CLOSURE_M ? ROAD_AMBER : ASSET_CYAN);
+      el.title = `${a.name || a.id} · ${d.toFixed(2)} m`;
+      breachMarkersRef.current.push(
+        new maplibregl.Marker({ element: el, pitchAlignment: "map" }).setLngLat([Number(a.lon), Number(a.lat)]).addTo(map),
+      );
+    }
+    return () => {
+      for (const m of breachMarkersRef.current) m.remove();
+      breachMarkersRef.current = [];
+    };
+  }, [topBreaches, frameIdx, dryClear]);
 
   const layerBtns: { id: MapLayerId; label: string }[] = [
     { id: "flood", label: "Flood Depth" },

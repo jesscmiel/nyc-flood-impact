@@ -18,6 +18,7 @@ import type {
   StreetPhotorealResult,
   WeatherLiveResponse,
   Reports311Collection,
+  EnsembleVerification,
 } from "./types";
 
 /** Content-Type-safe fetch: never opaque-crash on HTML / Streamlit responses. */
@@ -197,6 +198,24 @@ export async function cosmosAnalyze(body: CosmosAnalyzeBody): Promise<CosmosAnal
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  });
+}
+
+export async function validationEnsemble(sewer: number): Promise<EnsembleVerification> {
+  return apiFetch(`/api/validation/ensemble?sewer_clogging=${encodeURIComponent(String(sewer))}`);
+}
+
+export async function cosmosAssimilate(eventId: string): Promise<{
+  assimilated?: boolean;
+  rmse_badge?: string;
+  reason?: string;
+  error?: string;
+  sources?: Record<string, number>;
+}> {
+  return apiFetch("/api/cosmos/assimilate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event_id: eventId }),
   });
 }
 

@@ -172,9 +172,14 @@ def acquire_frames(
 
 
 def record_observations(mode: str, dets: list[dict[str, Any]]) -> None:
+    """Merge per-camera observations (latest wins per ``camera_id``); each carries its own timestamp."""
     OBS_DIR.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    keep = {o.get("camera_id"): o for o in recent_observations(mode)}
+    for d in dets:
+        keep[d.get("camera_id")] = {**d, "t": now}
     (OBS_DIR / f"{mode}.json").write_text(
-        json.dumps({"t": time.time(), "mode": mode, "observations": dets}, default=str), encoding="utf-8"
+        json.dumps({"t": now, "mode": mode, "observations": list(keep.values())}, default=str), encoding="utf-8"
     )
 
 
@@ -186,6 +191,6 @@ def recent_observations(mode: str, max_age_s: float = OBS_MAX_AGE_S) -> list[dic
         d = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
-    if time.time() - float(d.get("t") or 0) > max_age_s:
-        return []
-    return list(d.get("observations") or [])
+    now = time.time()
+    file_t = float(d.get("t") or 0)
+    return [o for o in d.get("observations") or [] if now - float(o.get("t") or file_t) <= max_age_s]

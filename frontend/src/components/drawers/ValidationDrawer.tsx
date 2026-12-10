@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { archiveSnapshot } from "@/lib/api";
 import type { ArchiveSnapshotResult, SceneData } from "@/lib/types";
+import { EnsembleVerification } from "./EnsembleVerification";
 
 export interface ValidationDrawerProps {
   scene: SceneData | null;
@@ -36,7 +37,7 @@ export function ValidationDrawer({ scene, hour, sewer, onClose, eventId }: Valid
   }
 
   return (
-    <aside className="desk-drawer left-3 top-24">
+    <aside className="desk-drawer left-3 top-24 !max-h-[min(84vh,760px)] !w-[min(470px,94vw)]">
       <div className="flex items-center justify-between border-b border-desk-border px-3 py-2">
         <h2 className="text-sm font-semibold text-cyan-100">Validation & archive</h2>
         <button type="button" className="desk-btn !px-1.5" onClick={onClose} aria-label="Close">
@@ -44,6 +45,7 @@ export function ValidationDrawer({ scene, hour, sewer, onClose, eventId }: Valid
         </button>
       </div>
       <div className="space-y-3 overflow-y-auto p-3 text-xs">
+        {eventId !== "live" ? <EnsembleVerification sewer={sewer} /> : null}
         <div className="rounded border border-desk-border bg-slate-900/70 p-2 font-mono text-[10px]">
           <p className="text-slate-500">Assimilate live</p>
           {scene?.live_telemetry?.assimilated ? (
