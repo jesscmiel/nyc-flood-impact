@@ -1,4 +1,5 @@
 import type {
+  ZeroShotAudit,
   AgentQueryBody,
   AgentResponse,
   AppConfig,
@@ -247,6 +248,10 @@ export async function agentQuery(body: AgentQueryBody): Promise<AgentResponse> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+export async function zeroShotAudit(): Promise<ZeroShotAudit> {
+  return apiFetch("/api/validation/zero-shot");
 }
 
 export async function validationEnsemble(sewer: number): Promise<EnsembleVerification> {

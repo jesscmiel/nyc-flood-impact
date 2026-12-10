@@ -3,6 +3,7 @@ import { Loader2, X } from "lucide-react";
 import { archiveSnapshot } from "@/lib/api";
 import type { ArchiveSnapshotResult, SceneData } from "@/lib/types";
 import { EnsembleVerification } from "./EnsembleVerification";
+import { ZeroShotCard } from "./ZeroShotCard";
 
 export interface ValidationDrawerProps {
   scene: SceneData | null;
@@ -45,6 +46,7 @@ export function ValidationDrawer({ scene, hour, sewer, onClose, eventId }: Valid
         </button>
       </div>
       <div className="space-y-3 overflow-y-auto p-3 text-xs">
+        {eventId !== "live" ? <ZeroShotCard /> : null}
         {eventId !== "live" ? <EnsembleVerification sewer={sewer} /> : null}
         {eventId === "live" ? (
         <div className="rounded border border-desk-border bg-slate-900/70 p-2 font-mono text-[10px]">

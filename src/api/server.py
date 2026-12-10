@@ -1993,6 +1993,24 @@ def create_app() -> FastAPI:
         except Exception as exc:
             return _api_error(exc)
 
+    @app.get("/api/validation/zero-shot")
+    def validation_zero_shot() -> JSONResponse:
+        """Blind / zero-shot Ida asset + corridor audit written by ``scripts/validate_ida_assets.py`` (headline + provenance)."""
+        path = REPO_ROOT / "data" / "validation" / "ida_asset_validation.json"
+        if not path.exists():
+            return JSONResponse(
+                {"error": "zero-shot audit not generated; run PYTHONPATH=src python scripts/validate_ida_assets.py"}, status_code=404
+            )
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            return JSONResponse(
+                _sanitize_json_values(
+                    {k: d.get(k) for k in ("event", "generated_utc", "thresholds_m", "decision_hours", "forecast_horizon_h", "provenance", "headline")}
+                )
+            )
+        except Exception as exc:
+            return _api_error(exc)
+
     @app.get("/api/311/flood")
     def flood_311(allow_network: bool = Query(True)) -> JSONResponse:
         try:

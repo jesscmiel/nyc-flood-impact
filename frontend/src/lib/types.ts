@@ -648,3 +648,60 @@ export interface EnsembleVerification {
   members: EnsembleMember[];
   notes: string[];
 }
+
+// ── Blind / zero-shot Ida audit (data/validation/ida_asset_validation.json → headline) ──
+export interface ZeroShotCorridor {
+  name: string;
+  "first_h_ge_0.30m": number | null;
+  peak_m: number;
+  n_311_within_400m: number;
+}
+export interface ZeroShotAudit {
+  generated_utc: string;
+  provenance: Record<string, string>;
+  headline: {
+    corridors: Record<
+      string,
+      {
+        documented: string[];
+        n_scorable: number;
+        not_scorable: string[];
+        "flagged_by_T+6h": number;
+        "flagged_by_T+14h": number;
+        missed: string[];
+        detail: ZeroShotCorridor[];
+      }
+    >;
+    lifeline_ranking: Record<
+      string,
+      {
+        n_assets: number;
+        base_rate_311: number;
+        auc: number | null;
+        auc_by_type: Record<string, number | null>;
+        "recall_T+6h": number;
+        "recall_T+14h": number;
+        "precision_T+14h": number;
+        "lift_T+14h": number;
+        median_lead_vs_first_311_h: number | null;
+        "recall_T+14h_with_in_sample_offset": number;
+      }
+    >;
+    hospital_first_flagged: Record<string, Record<string, string>>;
+    onset_vs_floodnet: {
+      "n_sensors_crossing_0.30m": number;
+      model_early_by_h: number[];
+      median_model_early_h: number | null;
+      first_floodnet_reading_h: number | null;
+    };
+    sensors: { peak_rmse_m: number; peak_bias_m: number; loo_bias_range_m: number[]; n: number };
+    assimilation: {
+      status?: string;
+      n_pairs?: number;
+      rmse_prior_m?: number;
+      rmse_assimilated_m?: number;
+      rmse_reduction_pct?: number;
+      first_floodnet_reading_h: number | null;
+    };
+  };
+}
