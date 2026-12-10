@@ -1,4 +1,5 @@
-import { Activity, Archive, PlayCircle, RefreshCw, Route, ShieldAlert } from "lucide-react";
+import { Fragment } from "react";
+import { Activity, Archive, Bot, PlayCircle, RefreshCw, Route, ShieldAlert } from "lucide-react";
 import type {
   DrawerId,
   EventMode,
@@ -24,6 +25,9 @@ export interface TopBarProps {
   onAssimilate: (v: boolean) => void;
   openDrawer: DrawerId | null;
   onToggleDrawer: (id: DrawerId) => void;
+  /** NVIDIA NIM Ops Copilot (its own left-hand slot, so it can sit beside cuOpt / Cosmos / Validate). */
+  copilotOpen?: boolean;
+  onToggleCopilot?: () => void;
   healthGpu?: string;
   loading?: boolean;
   error?: string | null;
@@ -67,6 +71,8 @@ export function TopBar({
   onRetry,
   statusPill,
   onReloadLive,
+  copilotOpen = false,
+  onToggleCopilot,
   onDemo,
   demoActive = false,
   reloadBusy,
@@ -225,18 +231,33 @@ export function TopBar({
           <span className="hidden font-mono text-[10px] text-slate-500 xl:inline">{healthGpu}</span>
         ) : null}
         {DRAWERS.map(({ id, label, short, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            className={`desk-btn shrink-0 !px-2 text-[10px] ${openDrawer === id ? "desk-btn-primary" : ""}`}
-            title={label}
-            aria-label={label}
-            onClick={() => onToggleDrawer(id)}
-          >
-            <Icon className="h-3.5 w-3.5" aria-hidden />
-            <span className="hidden sm:inline">{historical ? label : short}</span>
-            <span className="sm:hidden">{short}</span>
-          </button>
+          <Fragment key={id}>
+            <button
+              type="button"
+              className={`desk-btn shrink-0 !px-2 text-[10px] ${openDrawer === id ? "desk-btn-primary" : ""}`}
+              title={label}
+              aria-label={label}
+              onClick={() => onToggleDrawer(id)}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden />
+              <span className="hidden sm:inline">{historical ? label : short}</span>
+              <span className="sm:hidden">{short}</span>
+            </button>
+            {id === "cosmos" && onToggleCopilot ? (
+              <button
+                type="button"
+                className={`desk-btn shrink-0 !px-2 text-[10px] ${copilotOpen ? "desk-btn-primary" : ""}`}
+                title="Ops Copilot · NVIDIA NIM (Nemotron) grounded decision support"
+                aria-label="Ops Copilot"
+                data-testid="copilot-button"
+                onClick={onToggleCopilot}
+              >
+                <Bot className="h-3.5 w-3.5" aria-hidden />
+                <span>Copilot</span>
+                <span className="h-1.5 w-1.5 rounded-full" style={{ background: "#76B900", boxShadow: "0 0 6px #76B900" }} aria-hidden />
+              </button>
+            ) : null}
+          </Fragment>
         ))}
         {onDemo ? (
           <button

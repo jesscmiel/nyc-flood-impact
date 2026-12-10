@@ -6,7 +6,8 @@ import { WeatherWidget } from "@/components/WeatherWidget";
 import { AssetInspector } from "@/components/AssetInspector";
 import { DEMO_SEEN_KEY, DemoTour } from "@/components/DemoTour";
 import { prefetchCosmos } from "@/components/drawers/CosmosDrawer";
-import { topBreaches } from "@/lib/assets";
+import { OpsCopilot, useCopilotChat } from "@/components/drawers/OpsCopilot";
+import { frameLabel, topBreaches } from "@/lib/assets";
 import { CosmosDrawer } from "@/components/drawers/CosmosDrawer";
 import { DispatchDrawer } from "@/components/drawers/DispatchDrawer";
 import { TriageDrawer } from "@/components/drawers/TriageDrawer";
@@ -23,6 +24,8 @@ import type {
   Quantile,
   ScenarioId,
   SewerClog,
+  VehicleType,
+  AgentAction,
 } from "@/lib/types";
 
 export default function App() {
@@ -32,6 +35,10 @@ export default function App() {
   const [sewer, setSewer] = useState<SewerClog>(0);
   const [assimilate, setAssimilate] = useState(true);
   const [openDrawer, setOpenDrawer] = useState<DrawerId | null>(null);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const copilotChat = useCopilotChat();
+  /** Copilot "open cuOpt" recommendation: remount the drawer with the recommended vehicle and run it. */
+  const [dispatchLaunch, setDispatchLaunch] = useState<{ vehicle: VehicleType; nonce: number } | null>(null);
   const [mapMode, setMapMode] = useState<MapViewMode>("2D");
   const [gpu, setGpu] = useState<string | undefined>();
   const [forceLayer, setForceLayer] = useState<MapLayerId | null>(null);
@@ -225,6 +232,8 @@ export default function App() {
     e.hourDone = -1;
     e.assetDone = -1;
     void prefetchCosmos(84, "ida_2021").catch(() => undefined); // ~30 s real VLM run → resident before step 5
+    setCopilotOpen(false); // the tour owns the left slot (Triage / Validate)
+    setDispatchLaunch(null);
     setEventMode("historical");
     setMapMode("2D");
     if (tourStep !== 2) setSelectedAssetId(null);
@@ -283,6 +292,7 @@ export default function App() {
   const closeTour = useCallback(() => {
     setTourStep(null);
     setOpenDrawer(null);
+    setCopilotOpen(false);
     setSelectedAssetId(null);
     try {
       window.localStorage.setItem(DEMO_SEEN_KEY, "1");
@@ -346,7 +356,47 @@ export default function App() {
 
   const toggleDrawer = useCallback((id: DrawerId) => {
     setOpenDrawer((cur) => (cur === id ? null : id));
+    if (id === "triage" || id === "validation") setCopilotOpen(false); // Triage, Validate and the Copilot share the left slot
   }, []);
+  const toggleCopilot = useCallback(() => {
+    setCopilotOpen((cur) => {
+      if (!cur) setOpenDrawer((d) => (d === "triage" || d === "validation" ? null : d));
+      return !cur;
+    });
+  }, []);
+
+  /** Execute one Copilot recommendation against the real app state. */
+  const applyCopilotAction = useCallback(
+    (a: AgentAction) => {
+      switch (a.type) {
+        case "select_asset":
+          selectFromList(a.asset_id);
+          break;
+        case "open_dispatch":
+          setDispatchLaunch((cur) => ({
+            vehicle: a.vehicle_profile === "swift_water" ? "swift_water_truck" : "ambulance",
+            nonce: (cur?.nonce ?? 0) + 1,
+          }));
+          setOpenDrawer("dispatch");
+          break;
+        case "set_scenario": {
+          const levels: SewerClog[] = [0, 30, 60];
+          setQuantile(a.quantile);
+          setSewer(levels.reduce((best, v) => (Math.abs(v - a.sewer_blockage) < Math.abs(best - a.sewer_blockage) ? v : best), 0 as SewerClog));
+          timeline.setHour(a.step_idx);
+          break;
+        }
+        case "open_cosmos":
+          setOpenDrawer("cosmos");
+          break;
+        case "open_validation":
+          setOpenDrawer("validation");
+          setCopilotOpen(false); // Validate takes the left slot; the conversation is kept for when the Copilot reopens
+          break;
+      }
+    },
+    [selectFromList, timeline.setHour],
+  );
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-desk-bg">
@@ -392,6 +442,8 @@ export default function App() {
         onAssimilate={setAssimilate}
         openDrawer={openDrawer}
         onToggleDrawer={toggleDrawer}
+        copilotOpen={copilotOpen}
+        onToggleCopilot={toggleCopilot}
         healthGpu={gpu}
         loading={loading}
         error={error}
@@ -487,7 +539,10 @@ export default function App() {
           hour={timeline.hour}
           onClose={() => setOpenDrawer(null)}
           onRoutes={setDispatchRoutes}
-          autoRun={tourStep != null}
+          key={dispatchLaunch?.nonce ?? 0}
+          initialVehicle={dispatchLaunch?.vehicle}
+          initialIntervention={dispatchLaunch == null}
+          autoRun={tourStep != null || dispatchLaunch != null}
         />
       ) : null}
       {openDrawer === "cosmos" ? (
@@ -496,6 +551,22 @@ export default function App() {
           eventId={eventId}
           onClose={() => setOpenDrawer(null)}
           autoRun={tourStep != null}
+        />
+      ) : null}
+      {copilotOpen ? (
+        <OpsCopilot
+          chat={copilotChat}
+          eventMode={eventMode}
+          eventId={eventId}
+          quantile={quantile}
+          sewer={sewer}
+          step={timeline.hour}
+          contextLabel={`${eventMode === "live" ? "Live" : "Ida"} · ${
+            eventMode === "live" ? `+${timeline.hour * 10}m` : frameLabel(timeline.hour, { live: false })
+          } · ${quantile} · Sewer ${sewer}%`}
+          selectedAssetId={selectedAssetId}
+          onApply={applyCopilotAction}
+          onClose={() => setCopilotOpen(false)}
         />
       ) : null}
       {tourStep != null ? <DemoTour step={tourStep} onStep={setTourStep} onClose={closeTour} /> : null}

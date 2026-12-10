@@ -1,4 +1,6 @@
 import type {
+  AgentQueryBody,
+  AgentResponse,
   AppConfig,
   ArchiveSnapshotBody,
   ArchiveSnapshotResult,
@@ -233,6 +235,14 @@ export async function simulateInterventions(
 
 export async function cosmosAnalyze(body: CosmosAnalyzeBody): Promise<CosmosAnalyzeResult> {
   return apiFetch("/api/cosmos/analyze", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function agentQuery(body: AgentQueryBody): Promise<AgentResponse> {
+  return apiFetch("/api/agent/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

@@ -47,6 +47,10 @@ export interface DispatchDrawerProps {
   onRoutes?: (routes: DispatchRouteOverlay[]) => void;
   /** Run the optimisation once on open (Demo tour). */
   autoRun?: boolean;
+  /** Vehicle profile to start with (Ops Copilot recommendation). */
+  initialVehicle?: VehicleType;
+  /** Start with "Apply active intervention" off, so the drawer shows the baseline the Copilot quoted. */
+  initialIntervention?: boolean;
 }
 
 export function DispatchDrawer({
@@ -59,9 +63,11 @@ export function DispatchDrawer({
   hour,
   onRoutes,
   autoRun = false,
+  initialVehicle = "ambulance",
+  initialIntervention = true,
 }: DispatchDrawerProps) {
-  const [vehicle, setVehicle] = useState<VehicleType>("ambulance");
-  const [useIntervention, setUseIntervention] = useState(true);
+  const [vehicle, setVehicle] = useState<VehicleType>(initialVehicle);
+  const [useIntervention, setUseIntervention] = useState(initialIntervention);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<RoutingOptimizeResult | null>(null);
   const [error, setError] = useState<string | null>(null);

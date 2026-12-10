@@ -31,7 +31,7 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     title: "Verification & live nowcasting",
-    copy: "Every forecast is benchmarked against FloodNet sensors, NOAA tide gauges, and 311 reports—and switches instantaneously to Live NOAA GOES-19/MRMS nowcasting.",
+    copy: "Every forecast is benchmarked against FloodNet sensors, NOAA tide gauges, and 311 reports—and switches instantaneously to Live NOAA GOES-19/MRMS nowcasting. Ask the NVIDIA NIM Ops Copilot what to do next and apply its fix in one click.",
   },
 ];
 

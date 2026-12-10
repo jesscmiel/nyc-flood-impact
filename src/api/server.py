@@ -114,6 +114,17 @@ class RoutingOptimizeRequest(BaseModel):
     intervention_diff: list[InterventionDiffPoint] | None = None
 
 
+class AgentQueryRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    mode: Literal["historical", "live"] = "historical"
+    event_id: str = "ida_2021"
+    quantile: Percentile = "P50"
+    sewer_blockage: int = Field(default=0, ge=0, le=100)
+    step_idx: int = Field(default=84, ge=0, le=144)  # 10-minute timeline frame
+    selected_asset_id: str | None = None
+    scenario: str = "S01"
+
+
 class StreetPhotorealRequest(BaseModel):
     canvas_png_b64: str
     depth_mask_b64: str | None = None
@@ -222,6 +233,45 @@ def _scenario_from_query(scenario: str) -> str:
     if s.startswith("S0") and "_" in scenario:
         return scenario
     return mapping.get(s[:3], "S01_historical_ida")
+
+
+def _agent_summary(oc: Any, scene: dict[str, Any], step: int) -> dict[str, Any]:
+    k = scene.get("kpis") or {}
+    fb = k.get("flooded_arterials_by_step") or []
+    return {
+        "loss_musd": (scene.get("loss") or {}).get("total_musd"),
+        "wet_lifelines": sum(1 for r in oc._lifeline_rows(scene, step) if r["depth_m"] >= oc.ASSET_THRESHOLD_M),
+        "peak_depth_m": k.get("peak_depth_m"),
+        "arterials": int(fb[max(0, min(len(fb) - 1, step))]) if fb else int(k.get("flooded_arterials_total") or 0),
+        "exposed": k.get("exposed_buildings"),
+    }
+
+
+def _agent_compare(oc: Any, load: Any, scene: dict[str, Any], body: AgentQueryRequest, step: int, intent: str) -> dict[str, Any]:
+    """Base = the scene on screen; alt = the stress case the question asks about (P90, or a sewer-blockage test)."""
+    msg = body.message.lower()
+    qs = re.findall(r"p(?:10|50|90)", msg)
+    sewer_q = bool(re.search(r"sewer|clog|blockage", msg))
+    base_q, base_s = body.quantile, body.sewer_blockage
+    alt_q, alt_s = base_q, base_s
+    if sewer_q and not len(set(qs)) >= 2:
+        alt_s = 60 if base_s < 60 else 0
+    elif len(set(qs)) >= 2:
+        base_q, alt_q = qs[0].upper(), qs[1].upper()
+    else:
+        alt_q = "P90" if base_q != "P90" else "P50"
+        if intent == "intervene":  # stress-test on the worst realistic case
+            alt_q, alt_s = "P90", max(base_s, 30)
+    base_scene = scene if (base_q, base_s) == (body.quantile, body.sewer_blockage) else load(base_q, base_s)
+    alt_scene = load(alt_q, alt_s)
+    return {
+        "base": _agent_summary(oc, base_scene, step),
+        "alt": _agent_summary(oc, alt_scene, step),
+        "base_label": f"{base_q} · sewer {base_s}%",
+        "alt_label": f"{alt_q} · sewer {alt_s}%",
+        "alt_quantile": alt_q,
+        "alt_sewer": alt_s,
+    }
 
 
 def _route_to_camera(route_id: str) -> str:
@@ -2491,6 +2541,88 @@ def create_app() -> FastAPI:
 
             if isinstance(exc, CuOptUnavailableError):
                 return _api_error(exc, status_code=503)  # GPU cuOpt failed; no silent CPU stand-in
+            return _api_error(exc)
+
+    _agent_dispatch_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    @app.post("/api/agent/query")
+    def agent_query(body: AgentQueryRequest) -> JSONResponse:
+        """NVIDIA Agentic Decision Support: grounded answer + executable UI actions for one operator question.
+
+        Grounded in the active scene (KPIs, HAZUS losses, breaches, cuOpt reachability, Cosmos, Validate). Uses NVIDIA
+        NIM when a key / local NIM is configured and always falls back to the deterministic grounded engine.
+        """
+        try:
+            from api import ops_copilot as oc
+
+            mode = "live" if body.mode == "live" or body.event_id == "live" else "historical"
+            event_id = "live" if mode == "live" else body.event_id
+
+            def load(quantile: str, sewer: int) -> dict[str, Any]:
+                return _load_scene_dict(
+                    event_id=event_id,
+                    scenario=body.scenario,
+                    quantile=quantile,
+                    hour=min(24, body.step_idx // 6),
+                    sewer_clogging=sewer,
+                    assimilate_live=mode == "live",
+                    mode=mode,
+                )
+
+            scene = load(body.quantile, body.sewer_blockage)
+            n_steps = max(
+                (len(a.get("depth_hourly") or []) for a in (scene.get("assets") or [])[:25]), default=0
+            )
+            step = min(body.step_idx, n_steps - 1) if n_steps else body.step_idx
+            intent = oc.classify_intent(body.message, bool(body.selected_asset_id))
+
+            dispatch, dispatch_error = None, None
+            if intent in ("access", "intervene"):
+                vehicle = "swift_water_truck" if re.search(r"swift|water rescue|wad", body.message, re.I) else "ambulance"
+                dkey = (mode, event_id, body.quantile, body.sewer_blockage, step, vehicle, _serving_nowcast_snapshot())
+                dispatch = _agent_dispatch_cache.get(dkey)
+                if dispatch is None:
+                    try:
+                        from optimization.cuopt_routing import solve_flood_aware_dispatch
+
+                        dispatch = solve_flood_aware_dispatch(
+                            hour=min(24, step // 6),
+                            step=step,
+                            flood_cells=list(scene.get("flood_cells") or []),
+                            vehicle_type=vehicle,
+                            intervention_diff=None,
+                            root=REPO_ROOT,
+                        )
+                        if len(_agent_dispatch_cache) > 64:
+                            _agent_dispatch_cache.clear()
+                        _agent_dispatch_cache[dkey] = dispatch
+                    except Exception as exc:  # GPU cuOpt unavailable: say so, never fabricate a route
+                        dispatch, dispatch_error = None, f"{type(exc).__name__}: {str(exc)[:120]}"
+
+            cmp = None
+            if intent in ("compare", "intervene"):
+                try:
+                    cmp = _agent_compare(oc, load, scene, body, step, intent)
+                except Exception:
+                    cmp = None
+
+            ctx = oc.build_context(
+                scene,
+                mode=mode,
+                event_id=event_id,
+                quantile=body.quantile,
+                sewer=body.sewer_blockage,
+                step=step,
+                selected_asset_id=body.selected_asset_id,
+                dispatch=dispatch,
+                dispatch_error=dispatch_error,
+                cosmos_obs=_cosmos_real_obs(mode),
+            )
+            out = oc.answer_query(body.message, ctx, intent=intent, compare=cmp)
+            return JSONResponse(_sanitize_json_values(out))
+        except ValueError as exc:
+            return _api_error(exc, status_code=400)
+        except Exception as exc:
             return _api_error(exc)
 
     # Mount built React frontend AFTER all /api/* routes (never swallow API paths).

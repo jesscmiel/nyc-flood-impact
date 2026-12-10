@@ -4,6 +4,43 @@ export type Quantile = "P10" | "P50" | "P90";
 export type SewerClog = 0 | 30 | 60;
 export type MapViewMode = "2D" | "3D";
 export type DrawerId = "triage" | "cosmos" | "validation" | "dispatch";
+
+// ── NVIDIA Agentic Decision Support (Ops Copilot) ──
+export type AgentAction =
+  | { id: string; type: "select_asset"; asset_id: string; label: string }
+  | { id: string; type: "open_dispatch"; vehicle_profile: "swift_water" | "ambulance"; label: string }
+  | { id: string; type: "set_scenario"; quantile: "P10" | "P50" | "P90"; sewer_blockage: number; step_idx: number; label: string }
+  | { id: string; type: "open_cosmos"; label: string }
+  | { id: string; type: "open_validation"; label: string };
+
+export interface AgentCitation {
+  id: string;
+  label: string;
+  value: string;
+  source: string;
+}
+
+export interface AgentQueryBody {
+  message: string;
+  mode: "historical" | "live";
+  event_id: string;
+  quantile: string;
+  sewer_blockage: number;
+  step_idx: number;
+  selected_asset_id: string | null;
+}
+
+export interface AgentResponse {
+  answer: string;
+  takeaways: string[];
+  citations: AgentCitation[];
+  recommended_actions: AgentAction[];
+  intent: string;
+  engine: string;
+  engine_note: string | null;
+  context: { scenario_label: string; mode: string; step_idx: number; quantile: string; sewer_blockage: number };
+  latency_ms: number;
+}
 export type VehicleType = "ambulance" | "swift_water_truck" | "dep_pump_truck";
 
 export interface SceneQuery {
