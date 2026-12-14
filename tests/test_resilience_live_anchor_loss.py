@@ -202,6 +202,55 @@ def test_damage_curves_are_monotone() -> None:
         assert vals[0] == 0.0 and vals[-1] > 0.0
 
 
+def test_basement_curve_damages_shallow_street_ponding() -> None:
+    """Ida NYC damage was basement-first: 0.20 m street water must already produce building loss."""
+    from impact.scene_loss import building_damage_ratio
+
+    assert building_damage_ratio(0.04) == 0.0
+    shallow = building_damage_ratio(0.20)
+    first_floor = building_damage_ratio(0.30)
+    assert shallow > 0.15
+    assert first_floor > shallow
+    assert building_damage_ratio(1.5) > first_floor
+
+
+def test_footprints_sampled_from_flood_cells_not_cached_hydrograph() -> None:
+    """3D-city cache hydrographs must not invent live loss when the nowcast field is dry."""
+    from api.server import _resample_footprint_depths
+
+    footprints = [
+        {
+            "id": "fp-dry",
+            "polygon": [[-74.01, 40.70], [-74.0098, 40.70], [-74.0098, 40.7002], [-74.01, 40.7002]],
+            "height_m": 12,
+            "depth_hourly": [0.4, 0.6, 0.8],
+        }
+    ]
+    cells = [{"lon": -74.01, "lat": 40.70, "h_hourly": [0.0, 0.0, 0.01]}]
+    out = _resample_footprint_depths(footprints, cells)
+    assert max(out[0]["depth_hourly"]) <= 0.02
+    from impact.scene_loss import merge_loss_inventory, scene_loss
+
+    loss = scene_loss(merge_loss_inventory([], out))
+    assert loss["total_musd"] == 0.0
+    assert loss["total_by_step"] == [0.0, 0.0, 0.0]
+
+
+def test_merge_loss_inventory_adds_unlisted_footprints() -> None:
+    from impact.scene_loss import merge_loss_inventory, scene_loss
+
+    assets = [{"id": "b1", "type": "building", "peak_depth_m": 0.8, "polygon": [[-74.0, 40.7], [-73.9998, 40.7], [-73.9998, 40.7002], [-74.0, 40.7002]]}]
+    footprints = [
+        {"id": "b1", "polygon": assets[0]["polygon"], "height_m": 12, "depth_hourly": [0.8]},
+        {"id": "fp-extra", "polygon": [[-73.99, 40.71], [-73.9898, 40.71], [-73.9898, 40.7102], [-73.99, 40.7102]], "height_m": 10, "depth_hourly": [0.6]},
+    ]
+    merged = merge_loss_inventory(assets, footprints)
+    assert len(merged) == 2
+    loss = scene_loss(merged)
+    assert loss["sectors"]["buildings"]["n_assets"] == 2
+    assert loss["total_musd"] > scene_loss(assets)["total_musd"]
+
+
 def test_asset_loss_scales_with_depth() -> None:
     from impact.scene_loss import asset_loss
 

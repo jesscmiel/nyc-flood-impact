@@ -54,7 +54,7 @@ export function TriageDrawer({
   );
 
   return (
-    <aside className="desk-drawer left-3 top-24">
+    <aside className="desk-drawer left-3 top-16">
       <div className="flex items-center justify-between border-b border-desk-border px-3 py-2">
         <h2 className="text-sm font-semibold text-cyan-100">Triage HUD</h2>
         <button type="button" className="desk-btn !px-1.5" onClick={onClose} aria-label="Close">

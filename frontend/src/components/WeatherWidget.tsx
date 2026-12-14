@@ -141,7 +141,7 @@ export function WeatherWidget({ mode, hour, stepMinutes, eventId, scene }: Weath
     <div className="w-full">
       <button
         type="button"
-        className="flex w-full max-w-full items-center gap-2 whitespace-nowrap rounded-full border border-slate-700/80 bg-slate-950/95 px-3 py-1.5 text-left font-mono text-[11px] text-slate-100 shadow-2xl backdrop-blur-md"
+        className="flex w-full max-w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-full border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-left font-mono text-[10px] text-slate-100"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         data-testid="weather-pill"

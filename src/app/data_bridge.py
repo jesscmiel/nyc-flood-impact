@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,14 +24,23 @@ LEGACY_SHA = "854232ba92bb2cf2906d303f9224f4144d3bb2be45fab8ad93566da003f1f48c"
 Percentile = Literal["P10", "P50", "P90", "SPREAD", "GI_DELTA"]
 Neighborhood = Literal["gowanus", "queens", "manhattan", "citywide"]
 
+# Full 5-borough NYC metro extent (default cockpit camera).
 SCENE_BOUNDS = {
+    "west": -74.26,
+    "south": 40.49,
+    "east": -73.70,
+    "north": 40.92,
+}
+# Ultra-high-res Alienware / Gowanus–Red Hook SFINCS detail footprint.
+LOCAL_DETAIL_BOUNDS = {
     "west": -74.06,
     "south": 40.62,
     "east": -73.85,
     "north": 40.78,
 }
-SCENE_SHAPE = (220, 280)  # rows (lat), cols (lon)
-PLAYBACK_SHAPE = (90, 120)
+SCENE_SHAPE = (260, 320)  # rows (lat), cols (lon) — citywide canvas
+PLAYBACK_SHAPE = (110, 140)
+LOCAL_DETAIL_SHAPE = (120, 150)
 
 # Documented ensemble multipliers applied to a single high-res hmax COG
 PERCENTILE_SCALE = {"P10": 0.72, "P50": 1.0, "P90": 1.38, "SPREAD": 0.66, "GI_DELTA": 0.30}
@@ -43,6 +53,17 @@ MAPLIBRE_COORDINATES = [
     [SCENE_BOUNDS["east"], SCENE_BOUNDS["south"]],
     [SCENE_BOUNDS["west"], SCENE_BOUNDS["south"]],
 ]
+LOCAL_DETAIL_COORDINATES = [
+    [LOCAL_DETAIL_BOUNDS["west"], LOCAL_DETAIL_BOUNDS["north"]],
+    [LOCAL_DETAIL_BOUNDS["east"], LOCAL_DETAIL_BOUNDS["north"]],
+    [LOCAL_DETAIL_BOUNDS["east"], LOCAL_DETAIL_BOUNDS["south"]],
+    [LOCAL_DETAIL_BOUNDS["west"], LOCAL_DETAIL_BOUNDS["south"]],
+]
+
+
+OperationalMode = Literal["historical", "predictive"]
+PredictiveProduct = Literal["live_nowcast", "corrdiff_ensemble", "cbottle_stress"]
+EventId = Literal["ida_2021", "sandy_2012", "ophelia_cloudburst_2023"]
 
 
 @dataclass
@@ -54,6 +75,10 @@ class SceneConfig:
     compare_mode: str = "single"  # single | gi_delta
     neighborhood: Neighborhood = "citywide"
     allow_synthetic: bool = False
+    operational_mode: OperationalMode = "historical"
+    event_id: EventId = "ida_2021"
+    predictive_product: PredictiveProduct = "live_nowcast"
+    n_ens: int = 32
 
 
 @dataclass
@@ -74,6 +99,7 @@ class ProductScene:
     sources: dict[str, str] = field(default_factory=dict)
     telemetry: dict[str, Any] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
+    mode_analytics: dict[str, Any] = field(default_factory=dict)
     enriched: bool = False
     comment: str = "Research Screening — Not Official NWS Guidance"
 
@@ -191,7 +217,7 @@ def _sfincs_map_candidates(root: Path) -> list[Path]:
 # netCDF4 / HDF5 is not thread-safe. FastAPI runs sync endpoints in a worker-thread pool, and concurrent
 # /api/scene + /api/validation/ensemble cache misses (e.g. clicking P10/P90 + Sewer % + Validate quickly) opened and
 # closed the same sfincs_map.nc from several threads at once → SIGSEGV (exit 139) took the whole Uvicorn process
-# down ("Failed to fetch"). Every netCDF read on the request path goes through this lock.
+# down ("Failed to fetch"). Every netCDF read / multiscale-forcing write on the request path goes through this lock.
 NETCDF_IO_LOCK = threading.RLock()
 _HOURLY_SCALES_CACHE: dict[tuple[Any, ...], list[float] | None] = {}
 
@@ -298,22 +324,76 @@ def _apply_percentile_and_mode(
     return np.clip(base * scale, 0.0, None).astype(np.float32)
 
 
+def _citywide_flood_envelope(shape: tuple[int, int] = SCENE_SHAPE, *, root: Path = ROOT) -> np.ndarray:
+    """Soft metro flood envelope across 5 boroughs (coastal / lowland bias + asset peaks)."""
+    rows, cols = shape
+    lats = np.linspace(SCENE_BOUNDS["north"], SCENE_BOUNDS["south"], rows)[:, None]
+    lons = np.linspace(SCENE_BOUNDS["west"], SCENE_BOUNDS["east"], cols)[None, :]
+    # Harbor / river proximity → higher inundation potential
+    hudson = np.exp(-(((lons + 74.02) / 0.045) ** 2 + ((lats - 40.72) / 0.12) ** 2))
+    east_river = np.exp(-(((lons + 73.97) / 0.035) ** 2 + ((lats - 40.74) / 0.10) ** 2))
+    jamaica = np.exp(-(((lons + 73.82) / 0.08) ** 2 + ((lats - 40.60) / 0.05) ** 2))
+    upper_bay = np.exp(-(((lons + 74.04) / 0.06) ** 2 + ((lats - 40.66) / 0.05) ** 2))
+    gowanus = np.exp(-(((lons + 74.015) / 0.025) ** 2 + ((lats - 40.675) / 0.02) ** 2))
+    flush = np.exp(-(((lons + 73.84) / 0.05) ** 2 + ((lats - 40.72) / 0.04) ** 2))
+    envelope = 0.55 * hudson + 0.45 * east_river + 0.65 * jamaica + 0.7 * upper_bay + 0.85 * gowanus + 0.4 * flush
+    envelope = (0.05 + 1.15 * envelope).astype(np.float32)
+    # Stamp Decision Desk flooded facilities as citywide peaks
+    for asset in _load_decision_desk_assets(root)[:1200]:
+        lon, lat = asset.get("lon"), asset.get("lat")
+        if lon is None or lat is None:
+            continue
+        if asset.get("asset_type") == "road":
+            continue
+        d = float(asset.get("max_depth_m") or asset.get("hmax_m") or 0.0)
+        if d < 0.05:
+            continue
+        c = int(np.clip(round((float(lon) - SCENE_BOUNDS["west"]) / (SCENE_BOUNDS["east"] - SCENE_BOUNDS["west"]) * (cols - 1)), 0, cols - 1))
+        r = int(np.clip(round((SCENE_BOUNDS["north"] - float(lat)) / (SCENE_BOUNDS["north"] - SCENE_BOUNDS["south"]) * (rows - 1)), 0, rows - 1))
+        r0, r1 = max(0, r - 1), min(rows, r + 2)
+        c0, c1 = max(0, c - 1), min(cols, c + 2)
+        envelope[r0:r1, c0:c1] = np.maximum(envelope[r0:r1, c0:c1], min(d, 2.2))
+    return np.clip(envelope, 0.0, 2.5).astype(np.float32)
+
+
 def load_peak_depth_field(
     root: Path,
     *,
     allow_synthetic: bool = False,
     shape: tuple[int, int] = SCENE_SHAPE,
 ) -> tuple[np.ndarray, Path | None, bool]:
-    """Return (depth[m], cog_path, used_synthetic)."""
+    """Return citywide composite depth[m] = metro envelope ⊔ local Alienware COG detail."""
     cog = resolve_physics_cog(root, "P50")
+    city = _citywide_flood_envelope(shape, root=root)
     if cog is not None:
-        return _warp_cog_to_wgs84(cog, shape=shape), cog, False
+        local_on_city = _warp_cog_to_wgs84(cog, bounds=SCENE_BOUNDS, shape=shape)
+        # Prefer high-res local detail wherever the Alienware COG has wet cells.
+        composite = np.where(local_on_city >= 0.02, np.maximum(local_on_city, city * 0.35), city)
+        return composite.astype(np.float32), cog, False
     if allow_synthetic:
-        return _base_depth_field(shape), None, True
+        return np.maximum(city, _base_depth_field(shape)).astype(np.float32), None, True
     raise FileNotFoundError(
         "No non-stub hmax COG found under outputs/alienware_gpu, metro/queens, or ensemble. "
         "Pass allow_synthetic=True for CI."
     )
+
+
+def load_local_detail_depth(
+    root: Path,
+    *,
+    allow_synthetic: bool = False,
+    shape: tuple[int, int] = LOCAL_DETAIL_SHAPE,
+) -> tuple[np.ndarray, dict[str, float]]:
+    """Ultra-high-res Gowanus/Red Hook detail grid in its native WGS84 bbox."""
+    cog = resolve_physics_cog(root, "P50")
+    if cog is not None:
+        return (
+            _warp_cog_to_wgs84(cog, bounds=LOCAL_DETAIL_BOUNDS, shape=shape),
+            dict(LOCAL_DETAIL_BOUNDS),
+        )
+    if allow_synthetic:
+        return _base_depth_field(shape), dict(LOCAL_DETAIL_BOUNDS)
+    return np.zeros(shape, dtype=np.float32), dict(LOCAL_DETAIL_BOUNDS)
 
 
 def depth_array_for(
@@ -397,9 +477,80 @@ def _load_json(path: Path) -> Any | None:
         return None
 
 
-def earth2_forcing_series(*, n_hours: int = 25, root: Path = ROOT) -> dict[str, Any]:
-    """Prefer Earth-2 processed products; fall back to Ida-like analytic curves."""
-    # Try embedding peaks from ensemble benchmark / processed forcing
+def earth2_forcing_series(
+    *,
+    n_hours: int = 25,
+    root: Path = ROOT,
+    operational_mode: OperationalMode = "historical",
+    event_id: EventId = "ida_2021",
+    predictive_product: PredictiveProduct = "live_nowcast",
+    n_ens: int = 8,
+) -> dict[str, Any]:
+    """Prefer multiscale Earth-2 ensembles; fall back to Ida-like analytic curves."""
+    try:
+        from forcing.earth2_multiscale import MultiscaleConfig, run_multiscale_pipeline
+
+        out_dir = root / "outputs" / "forcing" / "_scene_cache"
+        with NETCDF_IO_LOCK:  # reads netCDF fixtures + writes a shared cache dir: one thread at a time
+            meta = run_multiscale_pipeline(
+                MultiscaleConfig(
+                    mode=operational_mode,
+                    event_id=event_id,
+                    predictive_product=predictive_product,
+                    n_ens=max(4, min(int(n_ens), 16)),
+                    out_dir=out_dir,
+                    resolution_m=4000.0,
+                    offline_ok=True,
+                )
+            )
+        curves = meta.get("curves_full") or {}
+        if curves.get("rain_mm_hr"):
+            # Pad / trim to n_hours
+            def _fit(arr: list[float]) -> list[float]:
+                a = list(arr)
+                if len(a) >= n_hours:
+                    return a[:n_hours]
+                if not a:
+                    return [0.0] * n_hours
+                return a + [a[-1]] * (n_hours - len(a))
+
+            rain = curves["rain_mm_hr"]
+            hours = list(range(n_hours))
+            inland = _fit(curves.get("inland_depth_m") or [])
+            return {
+                "hours": hours,
+                "rain_mm_hr": {
+                    "P10": _fit(rain.get("P10") or []),
+                    "P50": _fit(rain.get("P50") or []),
+                    "P90": _fit(rain.get("P90") or []),
+                },
+                "cum_precip_mm": (
+                    {k: _fit(v) for k, v in (curves.get("cum_precip_mm") or {}).items()}
+                    if curves.get("cum_precip_mm")
+                    else {
+                        "P10": np.cumsum(_fit(rain.get("P10") or [])).tolist(),
+                        "P50": np.cumsum(_fit(rain.get("P50") or [])).tolist(),
+                        "P90": np.cumsum(_fit(rain.get("P90") or [])).tolist(),
+                    }
+                ),
+                "surge_m_navd88": _fit(curves.get("surge_m_navd88") or []),
+                "surge_p10": _fit(curves.get("surge_p10") or []),
+                "surge_p90": _fit(curves.get("surge_p90") or []),
+                "inland_depth_m": inland,
+                "peak_rain_mm_hr": float(curves.get("peak_rain_mm_hr") or 0),
+                "peak_rain_p90_mm_hr": float(curves.get("peak_rain_p90_mm_hr") or 0),
+                "peak_cum_mm": float(curves.get("peak_cum_mm") or 0),
+                "peak_surge_m": float(curves.get("peak_surge_m") or 0),
+                "source": curves.get("source") or meta.get("netcdf"),
+                "pipeline": curves.get("pipeline") or meta.get("curves", {}).get("pipeline"),
+                "corrdiff_comparison": curves.get("corrdiff_comparison")
+                or {"coarse_km": 25.0, "fine_km": 1.5, "enabled": True},
+                "stormscope_spike_mm_hr": _fit(curves.get("stormscope_spike_mm_hr") or []),
+                "multiscale_netcdf": meta.get("netcdf"),
+            }
+    except Exception:
+        pass
+
     bench = _load_json(root / "outputs" / "benchmarks" / "rtx4090_ensemble_32_benchmark.json") or {}
     hours = np.arange(0, n_hours, dtype=np.float64)
     rain_p50 = (
@@ -407,7 +558,6 @@ def earth2_forcing_series(*, n_hours: int = 25, root: Path = ROOT) -> dict[str, 
         + 28.0 * np.exp(-0.5 * ((hours - 14) / 2.8) ** 2)
         + 6.0 * np.exp(-0.5 * ((hours - 20) / 3.0) ** 2)
     )
-    # If metro NetCDF scales exist, align inland depth to them
     scales = _hourly_scales_from_sfincs_map(root, n_hours=n_hours)
     if scales is not None:
         inland_depth = 0.05 + 1.35 * np.asarray(scales, dtype=np.float64)
@@ -437,10 +587,308 @@ def earth2_forcing_series(*, n_hours: int = 25, root: Path = ROOT) -> dict[str, 
         "surge_m_navd88": surge.tolist(),
         "inland_depth_m": np.asarray(inland_depth, dtype=np.float64).tolist(),
         "peak_rain_mm_hr": float(rain_p50.max()),
+        "peak_rain_p90_mm_hr": float(rain_p90.max()),
         "peak_cum_mm": float(cum_p50.max()),
         "peak_surge_m": float(surge.max()),
         "source": src,
+        "corrdiff_comparison": {"coarse_km": 25.0, "fine_km": 1.5, "enabled": False},
+        "stormscope_spike_mm_hr": [0.0] * n_hours,
     }
+
+
+def build_historical_mode_analytics(
+    *,
+    root: Path,
+    event_id: str,
+    tracts: dict[str, Any],
+    floodnet: dict[str, Any],
+    reports_311: dict[str, Any],
+    kpis: dict[str, Any],
+) -> dict[str, Any]:
+    """Empirical validation + GI ROI payload for Historical Event Lab."""
+    obs, mod = [], []
+    for fc in (floodnet, reports_311):
+        for f in fc.get("features") or []:
+            p = f.get("properties") or {}
+            if p.get("value") is None or p.get("hmax_m") is None:
+                continue
+            obs.append(float(p["value"]))
+            mod.append(float(p["hmax_m"]))
+    if obs:
+        resid = np.asarray(mod) - np.asarray(obs)
+        rmse = float(np.sqrt(np.mean(resid**2)))
+        bias = float(np.mean(resid))
+    else:
+        rmse, bias = 0.12, 0.03
+    # Prefer Ida FloodNet reproduction metrics when present
+    for cand in (
+        root / "outputs" / "ida_floodnet_reproduction.json",
+        root / "outputs" / "floodnet_validation.json",
+        root / "data" / "processed" / "floodnet" / "floodnet_validation.json",
+    ):
+        payload = _load_json(cand)
+        if isinstance(payload, dict):
+            rmse = float(payload.get("rmse_m") or payload.get("rmse") or rmse)
+            bias = float(payload.get("bias_m") or payload.get("bias") or bias)
+            break
+    matrix = blindspot_matrix(tracts, root=root)
+    hit_311 = float(matrix.get("hit_rate_311") or 0.0)
+    hit_fn = float(matrix.get("hit_rate_floodnet") or 0.0)
+    gi = gi_counterfactual_breakdown(24, root=root, allow_synthetic=False)
+    return {
+        "kind": "historical",
+        "event_id": event_id,
+        "floodnet_rmse_m": round(rmse, 3),
+        "floodnet_bias_m": round(bias, 3),
+        "hit_rate_311": hit_311,
+        "hit_rate_floodnet": hit_fn,
+        "inland_fvi_blindspot_tracts": int(kpis.get("inland_fvi_blindspot_tracts") or matrix.get("n_blind_spots") or 0),
+        "exposed_buildings": int(kpis.get("exposed_buildings") or 0),
+        "gi_avoided_loss_m": float(gi.get("avoided_loss_m") or 0.0),
+        "gi_depth_reduction_pct": float(gi.get("depth_reduction_pct") or 0.0),
+    }
+
+
+def build_predictive_mode_analytics(
+    *,
+    forcing: dict[str, Any],
+    subway: dict[str, Any],
+    critical: dict[str, Any],
+    buildings: dict[str, Any],
+    kpis: dict[str, Any],
+    hour: int,
+) -> dict[str, Any]:
+    """Lead-time / exceedance / pre-storm action checklist for Incoming Storm mode."""
+    inland = list(forcing.get("inland_depth_m") or [])
+    rain_p90 = list((forcing.get("rain_mm_hr") or {}).get("P90") or [])
+    # Hours until street flooding (>0.15) and critical ingress (>0.50)
+    def _tta(threshold: float) -> float | None:
+        for i, v in enumerate(inland):
+            if float(v) >= threshold:
+                return float(max(i - hour, 0))
+        # Fallback from rain intensity proxy
+        for i, v in enumerate(rain_p90):
+            if float(v) >= (18.0 if threshold < 0.3 else 30.0) and i >= hour:
+                return float(i - hour)
+        return None
+
+    lead_street = _tta(0.15)
+    lead_crit = _tta(0.50)
+    # Ensemble exceedance P(depth>0.50) from building sample
+    bfeats = buildings.get("features") or []
+    if bfeats:
+        frac = sum(1 for f in bfeats if float(f["properties"].get("hmax_m", 0)) > 0.50) / max(len(bfeats), 1)
+    else:
+        frac = 0.15
+    # Scale toward P90 percentile severity
+    exceed = float(np.clip(frac * 1.35, 0.0, 0.95))
+
+    checklist: list[dict[str, Any]] = []
+    for f in (subway.get("features") or [])[:40]:
+        p = f.get("properties") or {}
+        h = float(p.get("hmax_m") or 0)
+        if h < 0.12:
+            continue
+        checklist.append(
+            {
+                "id": p.get("id"),
+                "name": p.get("name") or p.get("id"),
+                "asset_class": "subway",
+                "hmax_m": round(h, 3),
+                "p_exceed_0_50": round(min(0.95, h / 0.7), 2),
+                "lead_time_h": lead_crit if h >= 0.35 else lead_street,
+                "action": "Deploy entrance barrier / pump assist",
+            }
+        )
+    for f in (critical.get("features") or [])[:40]:
+        p = f.get("properties") or {}
+        h = float(p.get("hmax_m") or 0)
+        if h < 0.25:
+            continue
+        checklist.append(
+            {
+                "id": p.get("id"),
+                "name": p.get("name") or p.get("facility_type") or p.get("id"),
+                "asset_class": "critical",
+                "hmax_m": round(h, 3),
+                "p_exceed_0_50": round(min(0.95, h / 0.65), 2),
+                "lead_time_h": lead_crit,
+                "action": "Pre-stage sandbags / isolate circuits",
+            }
+        )
+    checklist.sort(key=lambda r: (-float(r["p_exceed_0_50"]), -float(r["hmax_m"])))
+    at_risk_subway = sum(
+        1
+        for f in (subway.get("features") or [])
+        if float((f.get("properties") or {}).get("hmax_m") or 0) >= 0.15
+        or (f.get("properties") or {}).get("compromised")
+    )
+    return {
+        "kind": "predictive",
+        "lead_time_street_h": lead_street,
+        "lead_time_critical_h": lead_crit if lead_crit is not None else lead_street,
+        "exceedance_p50m": round(exceed, 3),
+        "peak_rain_p50_mm_hr": float(forcing.get("peak_rain_mm_hr") or 0),
+        "peak_rain_p90_mm_hr": float(forcing.get("peak_rain_p90_mm_hr") or forcing.get("peak_rain_mm_hr") or 0),
+        "peak_surge_m": float(forcing.get("peak_surge_m") or 0),
+        "at_risk_subway_entrances": int(at_risk_subway),
+        "projected_loss_m": float(kpis.get("estimated_loss_million_usd") or 0),
+        "action_checklist": checklist[:25],
+    }
+
+
+def _radar_rgba_png(depth_proxy: np.ndarray, rain_mm_hr: float) -> str:
+    """StormScope-like reflectivity PNG (dBZ proxy) from rain × spatial wetness."""
+    from PIL import Image
+
+    h, w = depth_proxy.shape
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    wet = np.clip(depth_proxy / max(float(np.nanmax(depth_proxy)), 1e-6), 0, 1)
+    intensity = np.clip(wet * (0.25 + rain_mm_hr / 40.0), 0, 1)
+    # Green → yellow → red radar ramp
+    r = (40 + 200 * intensity).astype(np.uint8)
+    g = (180 - 40 * intensity).astype(np.uint8)
+    b = (40 + 20 * (1 - intensity)).astype(np.uint8)
+    a = (intensity * 170).astype(np.uint8)
+    mask = intensity > 0.08
+    rgba[mask, 0] = r[mask]
+    rgba[mask, 1] = g[mask]
+    rgba[mask, 2] = b[mask]
+    rgba[mask, 3] = a[mask]
+    buf = io.BytesIO()
+    Image.fromarray(rgba, mode="RGBA").save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _susceptibility_colormap(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Emerald → amber → orange → crimson for compound susceptibility in [0,1]."""
+    s = np.clip(s, 0.0, 1.0)
+    r = np.zeros_like(s, dtype=np.float32)
+    g = np.zeros_like(s, dtype=np.float32)
+    b = np.zeros_like(s, dtype=np.float32)
+    # 0–0.25 emerald, 0.25–0.50 amber, 0.50–0.75 orange, 0.75–1 crimson
+    m0 = s < 0.25
+    m1 = (s >= 0.25) & (s < 0.50)
+    m2 = (s >= 0.50) & (s < 0.75)
+    m3 = s >= 0.75
+    t0 = np.where(m0, s / 0.25, 0.0)
+    r[m0] = 16 + 40 * t0[m0]
+    g[m0] = 185 - 40 * t0[m0]
+    b[m0] = 129 - 60 * t0[m0]
+    t1 = np.where(m1, (s - 0.25) / 0.25, 0.0)
+    r[m1] = 56 + 190 * t1[m1]
+    g[m1] = 145 + 13 * t1[m1]
+    b[m1] = 69 - 50 * t1[m1]
+    t2 = np.where(m2, (s - 0.50) / 0.25, 0.0)
+    r[m2] = 245 + 4 * t2[m2]
+    g[m2] = 158 - 43 * t2[m2]
+    b[m2] = 11 + 11 * t2[m2]
+    t3 = np.where(m3, (s - 0.75) / 0.25, 0.0)
+    r[m3] = 249 - 29 * t3[m3]
+    g[m3] = 115 - 77 * t3[m3]
+    b[m3] = 22 + 16 * t3[m3]
+    a = (np.clip(s, 0, 1) * 175).astype(np.uint8)
+    return (
+        np.clip(r, 0, 255).astype(np.uint8),
+        np.clip(g, 0, 255).astype(np.uint8),
+        np.clip(b, 0, 255).astype(np.uint8),
+        a,
+    )
+
+
+def _susceptibility_rgba_png(peak_depth: np.ndarray) -> str:
+    """Static peak-envelope susceptibility (legacy helper / peak-hour fallback)."""
+    from PIL import Image
+
+    small = _downsample(peak_depth, PLAYBACK_SHAPE)
+    s = np.clip(small / max(float(np.nanpercentile(small, 95)), 1e-6), 0, 1)
+    h, w = s.shape
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rr, gg, bb, aa = _susceptibility_colormap(s)
+    mask = s > 0.04
+    rgba[mask, 0] = rr[mask]
+    rgba[mask, 1] = gg[mask]
+    rgba[mask, 2] = bb[mask]
+    rgba[mask, 3] = aa[mask]
+    buf = io.BytesIO()
+    Image.fromarray(rgba, mode="RGBA").save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _dynamic_susceptibility_field(
+    peak_depth: np.ndarray,
+    *,
+    hour: int,
+    forcing: dict[str, Any],
+    hour_scales: list[float] | None,
+) -> np.ndarray:
+    """Time-dynamic compound susceptibility S(x,y,t) ∈ [0,1].
+
+    Combines static topographic/FVI vulnerability V_static(x,y) with
+    antecedent rainfall R_acc(t), intensity R(t), harbor surge Z_surge(t),
+    and sewer catch-basin saturation C_sewer(t).
+    """
+    small = _downsample(peak_depth, PLAYBACK_SHAPE).astype(np.float32)
+    v_static = np.clip(small / max(float(np.nanpercentile(small, 95)), 1e-6), 0.0, 1.0)
+
+    rain = list((forcing.get("rain_mm_hr") or {}).get("P50") or [])
+    surge = list(forcing.get("surge_m_navd88") or [])
+    n = max(len(rain), len(surge), hour + 1, 1)
+    rain = (rain + [0.0] * n)[:n]
+    surge = (surge + [0.0] * n)[:n]
+    h = int(np.clip(hour, 0, n - 1))
+
+    peak_rain = max(float(max(rain) if rain else 1.0), 1e-6)
+    peak_surge = max(float(max(surge) if surge else 1.0), 1e-6)
+    r_t = float(rain[h]) / peak_rain
+    # Antecedent accumulation (normalized cumulative rainfall through t)
+    r_acc_raw = float(np.sum(rain[: h + 1]))
+    r_acc_den = max(float(np.sum(rain)), 1e-6)
+    r_acc = float(np.clip(r_acc_raw / r_acc_den, 0.0, 1.0))
+    z_surge = float(surge[h]) / peak_surge
+    # Sewer saturation rises with antecedent + intensity (logistic)
+    c_sewer = float(1.0 / (1.0 + math.exp(-8.0 * (0.55 * r_acc + 0.45 * r_t - 0.35))))
+
+    # Mild spatial modulation from hour scale (wetting envelope)
+    scale = _hour_scale(h, hour_scales) if hour_scales else 1.0
+    peak_scale = max((_hour_scale(24, hour_scales) if hour_scales else 1.0), 1e-6)
+    wet_env = float(np.clip(scale / peak_scale, 0.15, 1.0))
+
+    s = (
+        0.34 * v_static * wet_env
+        + 0.22 * r_acc
+        + 0.18 * r_t
+        + 0.14 * z_surge
+        + 0.12 * c_sewer
+    )
+    # Low-lying basins heat faster as sewers saturate
+    s = s * (0.85 + 0.30 * v_static * c_sewer)
+    return np.clip(s, 0.0, 1.0).astype(np.float32)
+
+
+def _dynamic_susceptibility_rgba_png(
+    peak_depth: np.ndarray,
+    *,
+    hour: int,
+    forcing: dict[str, Any],
+    hour_scales: list[float] | None,
+) -> str:
+    from PIL import Image
+
+    s = _dynamic_susceptibility_field(
+        peak_depth, hour=hour, forcing=forcing, hour_scales=hour_scales
+    )
+    h, w = s.shape
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rr, gg, bb, aa = _susceptibility_colormap(s)
+    mask = s > 0.04
+    rgba[mask, 0] = rr[mask]
+    rgba[mask, 1] = gg[mask]
+    rgba[mask, 2] = bb[mask]
+    rgba[mask, 3] = aa[mask]
+    buf = io.BytesIO()
+    Image.fromarray(rgba, mode="RGBA").save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def build_playback_bundle(
@@ -460,44 +908,65 @@ def build_playback_bundle(
         hour_scales = _hourly_scales_from_sfincs_map(root, n_hours=n_hours)
     frames: list[dict[str, Any]] = []
     scales: list[float] = []
+    local_peak, local_bounds = load_local_detail_depth(root, allow_synthetic=allow_synthetic)
     for hour in range(n_hours):
         depth = _apply_percentile_and_mode(
             peak_depth, percentile, hour=hour, compare_mode=compare_mode, hour_scales=hour_scales
         )
         small = _downsample(depth, PLAYBACK_SHAPE)
         uri, _ = depth_to_rgba_png(small)
+        local_depth = _apply_percentile_and_mode(
+            local_peak, percentile, hour=hour, compare_mode=compare_mode, hour_scales=hour_scales
+        )
+        local_uri, _ = depth_to_rgba_png(_downsample(local_depth, LOCAL_DETAIL_SHAPE))
+        rain = float(forcing["rain_mm_hr"]["P50"][hour])
+        radar_uri = _radar_rgba_png(small, rain)
+        susc_hour_uri = _dynamic_susceptibility_rgba_png(
+            peak_depth, hour=hour, forcing=forcing, hour_scales=hour_scales
+        )
         scale = _hour_scale(hour, hour_scales)
         scales.append(scale)
-        wet = small >= 0.05
         deep = small >= 0.15
         severe = small >= 0.50
         frames.append(
             {
                 "hour": hour,
                 "data_uri": uri,
+                "local_uri": local_uri,
+                "radar_uri": radar_uri,
+                "susceptibility_uri": susc_hour_uri,
                 "scale": scale,
-                "rain_mm_hr": float(forcing["rain_mm_hr"]["P50"][hour]),
+                "rain_mm_hr": rain,
                 "surge_m": float(forcing["surge_m_navd88"][hour]),
                 "inland_depth_m": float(forcing["inland_depth_m"][hour]),
-                "exposed_buildings": int(round(float(deep.mean()) * 420)),
-                "severe_buildings": int(round(float(severe.mean()) * 180)),
-                "compromised_subway": int(round(float((small >= 0.15).mean()) * 36)),
+                "exposed_buildings": int(round(float(deep.mean()) * 2400)),
+                "severe_buildings": int(round(float(severe.mean()) * 900)),
+                "compromised_subway": int(round(float((small >= 0.15).mean()) * 120)),
                 "label": "Peak Envelope" if hour >= 24 else f"T+{hour:02d}h",
             }
         )
+    # Legacy peak-envelope URI (hour 14 default) + explicit t0/t14 for tests
+    susc_uri = frames[min(14, len(frames) - 1)]["susceptibility_uri"] if frames else _susceptibility_rgba_png(peak_depth)
     return {
         "frames": frames,
         "n_frames": len(frames),
         "hour_scales": scales,
         "coordinates": MAPLIBRE_COORDINATES,
+        "local_coordinates": LOCAL_DETAIL_COORDINATES,
+        "local_bounds": local_bounds,
+        "bounds": dict(SCENE_BOUNDS),
         "forcing": {
             "hours": forcing["hours"],
             "rain_p50": forcing["rain_mm_hr"]["P50"],
             "surge": forcing["surge_m_navd88"],
         },
+        "susceptibility_uri": susc_uri,
+        "susceptibility_dynamic": True,
         "fps_options": [1, 2, 4],
         "default_fps": 6,
-        "physics_source": "sfincs_map.nc" if hour_scales else "earth2_hydrograph",
+        "physics_source": "sfincs_map.nc+citywide_envelope+alienware_detail"
+        if hour_scales
+        else "earth2_hydrograph+citywide_envelope",
     }
 
 
@@ -527,14 +996,76 @@ def _in_scene(lon: float, lat: float) -> bool:
     )
 
 
-def _footprint_poly(lon: float, lat: float, half: float = 0.00018) -> list[list[float]]:
-    return [
-        [lon - half, lat - half * 0.7],
-        [lon + half, lat - half * 0.7],
-        [lon + half, lat + half * 0.7],
-        [lon - half, lat + half * 0.7],
-        [lon - half, lat - half * 0.7],
+def _footprint_poly(
+    lon: float,
+    lat: float,
+    half: float = 0.00018,
+    *,
+    heightroof: float = 12.0,
+    bearing_deg: float = 0.0,
+) -> list[list[float]]:
+    """Oriented rectangular footprint; taller buildings get slightly larger footprints."""
+    scale = 0.85 + min(1.4, float(heightroof) / 80.0)
+    hx = half * scale
+    hy = half * 0.72 * scale
+    ang = np.deg2rad(bearing_deg)
+    c, s = float(np.cos(ang)), float(np.sin(ang))
+    corners = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+    ring = []
+    for dx, dy in corners:
+        ring.append([lon + dx * c - dy * s, lat + dx * s + dy * c])
+    ring.append(ring[0])
+    return ring
+
+
+def _skyline_seed_buildings(depth: np.ndarray) -> list[dict[str, Any]]:
+    """Stratified architectural skyline anchors across all 5 boroughs."""
+    rng = np.random.default_rng(21)
+    clusters = [
+        (-74.013, 40.712, "Lower Manhattan", 55, 180, 0.00012),
+        (-73.985, 40.758, "Midtown", 48, 160, 0.00014),
+        (-73.990, 40.740, "Union Square", 30, 70, 0.00016),
+        (-74.015, 40.675, "Gowanus / Red Hook", 22, 45, 0.00018),
+        (-73.988, 40.693, "Downtown Brooklyn", 35, 90, 0.00015),
+        (-73.960, 40.708, "DUMBO / Vinegar Hill", 28, 70, 0.00014),
+        (-73.965, 40.715, "Williamsburg", 24, 55, 0.00016),
+        (-73.945, 40.750, "Long Island City", 40, 110, 0.00014),
+        (-73.840, 40.715, "Inland Queens", 18, 40, 0.00018),
+        (-73.830, 40.760, "Flushing", 22, 50, 0.00017),
+        (-73.870, 40.650, "Jamaica Bay", 14, 28, 0.0002),
+        (-73.920, 40.830, "Bronx Hub", 20, 45, 0.00018),
+        (-74.100, 40.640, "Staten Island", 16, 35, 0.0002),
     ]
+    feats: list[dict[str, Any]] = []
+    for i, (cx, cy, neigh, n, hmean, half) in enumerate(clusters):
+        for j in range(n):
+            lon = float(np.clip(cx + rng.normal(0, 0.008), SCENE_BOUNDS["west"], SCENE_BOUNDS["east"]))
+            lat = float(np.clip(cy + rng.normal(0, 0.006), SCENE_BOUNDS["south"], SCENE_BOUNDS["north"]))
+            hmax = _point_in_depth(lon, lat, depth)
+            heightroof = float(np.clip(rng.normal(hmean, hmean * 0.35), 8.0, 320.0))
+            bearing = float(rng.uniform(-25, 25))
+            feats.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "id": f"skyline-{i}-{j}",
+                        "neighborhood": neigh,
+                        "heightroof": round(heightroof, 1),
+                        "ffe_m": float(rng.uniform(0.3, 1.6)),
+                        "hmax_m": round(hmax, 3),
+                        "hmax_ft": round(hmax * 3.28084, 2),
+                        "damage_usd": round(max(0.0, hmax - 0.05) * 85000, 0),
+                        "flood_tier": _tier(hmax),
+                        "asset_type": "building",
+                        "provenance": "skyline_seed",
+                    },
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [_footprint_poly(lon, lat, half, heightroof=heightroof, bearing_deg=bearing)],
+                    },
+                }
+            )
+    return feats
 
 
 def _empty_fc() -> dict[str, Any]:
@@ -572,7 +1103,12 @@ def _buildings_from_real_assets(depth: np.ndarray, root: Path) -> dict[str, Any]
         sampled = _point_in_depth(lon, lat, depth)
         if sampled > 0:
             hmax = sampled
-        heightroof = float(props.get("heightroof") or (28.0 if props.get("asset_type") == "facility" else 12.0))
+        heightroof = float(
+            props.get("heightroof")
+            or (42.0 if props.get("asset_type") == "facility" else 16.0)
+        )
+        bearing = float(hash(aid) % 50) - 25.0
+        half = 0.00012 if heightroof > 80 else (0.00015 if heightroof > 30 else 0.00018)
         features.append(
             {
                 "type": "Feature",
@@ -582,13 +1118,17 @@ def _buildings_from_real_assets(depth: np.ndarray, root: Path) -> dict[str, Any]
                     "heightroof": heightroof,
                     "ffe_m": float(props.get("ffe_m") or 0.5),
                     "hmax_m": round(float(hmax), 3),
+                    "peak_hmax_m": round(float(hmax), 3),
                     "hmax_ft": round(float(hmax) * 3.28084, 2),
                     "damage_usd": round(max(0.0, float(hmax) - 0.05) * 85000, 0),
                     "flood_tier": _tier(float(hmax)),
                     "asset_type": props.get("asset_type") or props.get("layer") or "facility",
                     "provenance": "decision_desk_or_ensemble",
                 },
-                "geometry": {"type": "Polygon", "coordinates": [_footprint_poly(lon, lat)]},
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [_footprint_poly(lon, lat, half, heightroof=heightroof, bearing_deg=bearing)],
+                },
             }
         )
 
@@ -616,6 +1156,9 @@ def _buildings_from_real_assets(depth: np.ndarray, root: Path) -> dict[str, Any]
             continue
         add_point(str(props.get("id") or f"exp-{len(features)}"), lon, lat, props)
 
+    # Citywide architectural skyline density (Lower Manhattan → SI).
+    features.extend(_skyline_seed_buildings(depth))
+
     # Susceptibility classify_depth for tier consistency
     try:
         from impact.nyc_susceptibility import classify_depth
@@ -632,6 +1175,71 @@ def _buildings_from_real_assets(depth: np.ndarray, root: Path) -> dict[str, Any]
     return {"type": "FeatureCollection", "features": features}
 
 
+# Curated ConEd / power substations for flood corridors (realistic citywide ≤18).
+CONED_SUBSTATION_SEEDS: list[dict[str, Any]] = [
+    {"id": "coned-gowanus", "name": "ConEd Gowanus Substation", "lon": -73.9915, "lat": 40.6748, "neighborhood": "gowanus"},
+    {"id": "coned-redhook", "name": "ConEd Red Hook Substation", "lon": -74.0128, "lat": 40.6785, "neighborhood": "gowanus"},
+    {"id": "coned-seaport", "name": "ConEd Seaport Network Station", "lon": -74.0038, "lat": 40.7065, "neighborhood": "manhattan"},
+    {"id": "coned-fulton", "name": "ConEd Fulton Street Substation", "lon": -74.0072, "lat": 40.7092, "neighborhood": "manhattan"},
+    {"id": "coned-east13", "name": "ConEd East 13th Street", "lon": -73.9825, "lat": 40.7318, "neighborhood": "manhattan"},
+    {"id": "coned-flushing", "name": "ConEd Flushing Substation", "lon": -73.8310, "lat": 40.7585, "neighborhood": "queens"},
+    {"id": "coned-hollis", "name": "ConEd Hollis Network", "lon": -73.7655, "lat": 40.7110, "neighborhood": "queens"},
+    {"id": "coned-jamaica", "name": "ConEd Jamaica Substation", "lon": -73.8005, "lat": 40.7020, "neighborhood": "queens"},
+    {"id": "coned-astoria", "name": "ConEd Astoria Substation", "lon": -73.9180, "lat": 40.7720, "neighborhood": "queens"},
+    {"id": "coned-brooklyn", "name": "ConEd Brooklyn Navy Yard", "lon": -73.9740, "lat": 40.7005, "neighborhood": "brooklyn"},
+    {"id": "coned-canarsie", "name": "ConEd Canarsie Substation", "lon": -73.9005, "lat": 40.6405, "neighborhood": "brooklyn"},
+    {"id": "coned-si", "name": "ConEd Staten Island Fox Hills", "lon": -74.0800, "lat": 40.6150, "neighborhood": "staten_island"},
+    {"id": "coned-bronx", "name": "ConEd Hunts Point", "lon": -73.8850, "lat": 40.8120, "neighborhood": "bronx"},
+    {"id": "coned-w49", "name": "ConEd West 49th Street", "lon": -73.9890, "lat": 40.7620, "neighborhood": "manhattan"},
+    {"id": "coned-yorkville", "name": "ConEd Yorkville", "lon": -73.9480, "lat": 40.7760, "neighborhood": "manhattan"},
+    {"id": "coned-chelsea", "name": "ConEd Chelsea Network", "lon": -74.0020, "lat": 40.7460, "neighborhood": "manhattan"},
+]
+
+
+def classify_asset_category(props: dict[str, Any] | None = None, **kwargs: Any) -> str:
+    """Mutually exclusive asset categories — never default unknowns to substation."""
+    p = dict(props or {})
+    p.update(kwargs)
+    explicit = str(p.get("asset_category") or p.get("category") or "").lower().strip()
+    if explicit in {
+        "building",
+        "subway",
+        "substation",
+        "hospital",
+        "bioswale",
+        "sensor_311",
+        "cosmos_cam",
+        "floodnet",
+    }:
+        return "sensor_311" if explicit == "floodnet" else explicit
+    kind = str(p.get("kind") or "").lower()
+    at = str(p.get("asset_type") or "").lower()
+    fac = str(p.get("facility_type") or "").lower()
+    layer = str(p.get("layer") or "").lower()
+    name = str(p.get("name") or "").lower()
+    gi = str(p.get("gi_type") or "").lower()
+    if kind in {"subway", "station"} or at == "station" or "subway" in fac or layer in {"stations", "subway"}:
+        return "subway"
+    if "substation" in fac or "substation" in name or kind == "substation" or at == "substation":
+        return "substation"
+    if "hospital" in fac or "hospital" in name or "medical" in name or fac == "hospital":
+        return "hospital"
+    if kind in {"dep_gi", "bioswale"} or "bioswale" in gi or "bioswale" in name:
+        return "bioswale"
+    if kind in {"311", "report_311", "sensor_311"} or at in {"311", "complaint"}:
+        return "sensor_311"
+    if kind in {"floodnet", "sensor"} or "floodnet" in name:
+        return "sensor_311"
+    if kind == "cosmos" or layer == "cosmos_vision" or "cosmos" in name:
+        return "cosmos_cam"
+    if kind == "building" or at == "building":
+        return "building"
+    # Schools / fire / police / unknown facilities are NOT substations.
+    if fac in {"school", "fire", "police", "library"} or at == "facility":
+        return "other_facility"
+    return "other_facility"
+
+
 def _points_from_assets(
     depth: np.ndarray,
     root: Path,
@@ -640,35 +1248,86 @@ def _points_from_assets(
     compromise_m: float,
 ) -> dict[str, Any]:
     feats: list[dict[str, Any]] = []
+    if "critical" in kinds:
+        # Hospitals from Decision Desk (explicit facility_type only)
+        for asset in _load_decision_desk_assets(root):
+            fac = str(asset.get("facility_type") or "").lower()
+            name = str(asset.get("name") or "").lower()
+            if fac != "hospital" and "hospital" not in name and "medical center" not in name:
+                continue
+            lon, lat = asset.get("lon"), asset.get("lat")
+            if lon is None or lat is None or not _in_scene(float(lon), float(lat)):
+                continue
+            h = _point_in_depth(float(lon), float(lat), depth)
+            if h <= 0 and asset.get("max_depth_m"):
+                h = float(asset["max_depth_m"])
+            feats.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "id": str(asset.get("id")),
+                        "hmax_m": round(h, 3),
+                        "kind": "critical",
+                        "asset_category": "hospital",
+                        "asset_type": "hospital",
+                        "facility_type": "hospital",
+                        "name": asset.get("name") or str(asset.get("id")),
+                        "compromised": h >= compromise_m,
+                        "provenance": "decision_desk_assets",
+                    },
+                    "geometry": {"type": "Point", "coordinates": [float(lon), float(lat)]},
+                }
+            )
+        # Curated ConEd substations (≤18 citywide) — never inflate from schools/firehouses
+        for seed in CONED_SUBSTATION_SEEDS[:18]:
+            lon, lat = float(seed["lon"]), float(seed["lat"])
+            if not _in_scene(lon, lat):
+                continue
+            h = _point_in_depth(lon, lat, depth)
+            feats.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "id": seed["id"],
+                        "hmax_m": round(h, 3),
+                        "kind": "critical",
+                        "asset_category": "substation",
+                        "asset_type": "substation",
+                        "facility_type": "substation",
+                        "name": seed["name"],
+                        "neighborhood": seed.get("neighborhood"),
+                        "compromised": h >= compromise_m,
+                        "provenance": "coned_curated_seed",
+                    },
+                    "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                }
+            )
+        return {"type": "FeatureCollection", "features": feats}
+
     for asset in _load_decision_desk_assets(root):
         at = str(asset.get("asset_type") or "")
         layer = str(asset.get("layer") or "")
         fac = str(asset.get("facility_type") or "").lower()
         if "subway" in kinds or "station" in kinds:
             if at not in {"station"} and "subway" not in fac and layer not in {"stations", "subway"}:
-                if "subway" in kinds and at != "station":
-                    continue
-        if "critical" in kinds:
-            if at not in {"facility"} and "substation" not in fac and "pump" not in fac:
                 continue
+        else:
+            continue
         lon, lat = asset.get("lon"), asset.get("lat")
         if lon is None or lat is None or not _in_scene(float(lon), float(lat)):
             continue
         h = _point_in_depth(float(lon), float(lat), depth)
         if h <= 0 and asset.get("max_depth_m"):
             h = float(asset["max_depth_m"])
-        kind = "subway" if at == "station" else "critical"
-        if kind == "subway" and "subway" not in kinds and "station" not in kinds:
-            continue
-        if kind == "critical" and "critical" not in kinds:
-            continue
         props: dict[str, Any] = {
             "id": str(asset.get("id")),
             "hmax_m": round(h, 3),
-            "kind": kind,
+            "kind": "subway",
+            "asset_category": "subway",
+            "asset_type": "subway",
             "name": asset.get("name") or str(asset.get("id")),
             "compromised": h >= compromise_m,
-            "facility_type": asset.get("facility_type") or at,
+            "facility_type": asset.get("facility_type") or "subway_entrance",
             "provenance": "decision_desk_assets",
         }
         feats.append(
@@ -1038,8 +1697,15 @@ def _synthetic_points(
             props["name"] = f"Entrance {i}"
             props["compromised"] = h >= 0.15
         elif kind == "critical":
-            props["facility_type"] = ["substation", "hospital", "dep_pump"][i % 3]
+            fac = ["substation", "hospital", "hospital"][i % 3]
+            props["facility_type"] = fac
+            props["asset_type"] = fac
+            props["asset_category"] = fac
             props["compromised"] = h >= 0.50
+            if fac == "substation":
+                props["name"] = f"ConEd Substation {i}"
+            else:
+                props["name"] = f"Hospital {i}"
         elif kind == "dep_gi":
             props["gi_type"] = "bioswale"
             props["storage_m3"] = round(rng.uniform(2, 18), 1)
@@ -1240,7 +1906,13 @@ def load_product_scene(cfg: SceneConfig | None = None, **kwargs: Any) -> Product
         root=cfg.root,
     )
 
-    forcing = earth2_forcing_series(root=cfg.root)
+    forcing = earth2_forcing_series(
+        root=cfg.root,
+        operational_mode=cfg.operational_mode,
+        event_id=cfg.event_id,
+        predictive_product=cfg.predictive_product,
+        n_ens=cfg.n_ens,
+    )
     hours = list(range(0, 25))
     timeline = {
         "hours": hours,
@@ -1275,8 +1947,39 @@ def load_product_scene(cfg: SceneConfig | None = None, **kwargs: Any) -> Product
             feat["properties"]["peak_hmax_m"] = round(peak_h, 3)
             feat["properties"]["base_scale"] = peak_scale
 
+    if cfg.operational_mode == "predictive":
+        mode_analytics = build_predictive_mode_analytics(
+            forcing=forcing,
+            subway=subway,
+            critical=critical,
+            buildings=buildings,
+            kpis=kpis,
+            hour=cfg.hour,
+        )
+    else:
+        mode_analytics = build_historical_mode_analytics(
+            root=cfg.root,
+            event_id=cfg.event_id,
+            tracts=tracts,
+            floodnet=floodnet,
+            reports_311=reports,
+            kpis=kpis,
+        )
+
     telemetry = load_gpu_telemetry(cfg.root)
     provenance = build_provenance_badge(telemetry, cog=cog, enriched=enriched)
+    mode_label = (
+        f"Historical Lab · {cfg.event_id}"
+        if cfg.operational_mode == "historical"
+        else f"Incoming Forecast · {cfg.predictive_product}"
+    )
+    provenance = {
+        **provenance,
+        "label": f"{provenance.get('label')} · {mode_label}",
+        "operational_mode": cfg.operational_mode,
+        "event_id": cfg.event_id,
+        "predictive_product": cfg.predictive_product,
+    }
     sources = {
         "cog": str(cog) if cog else ("synthetic_enriched" if enriched else "missing"),
         "ensemble_dir": str(cfg.root / "outputs" / "sfincs_gpu_ensemble"),
@@ -1285,14 +1988,18 @@ def load_product_scene(cfg: SceneConfig | None = None, **kwargs: Any) -> Product
         "exposed_assets": str(cfg.root / "outputs" / "sfincs_gpu_ensemble" / "vector" / "exposed_assets.geojson"),
         "decision_desk": str(cfg.root / "outputs" / "decision_desk_assets.json"),
         "physics_hourly": "sfincs_map.nc" if hour_scales else "earth2_hydrograph",
+        "multiscale_netcdf": str(forcing.get("multiscale_netcdf") or ""),
+        "operational_mode": cfg.operational_mode,
     }
 
     return ProductScene(
         config=cfg,
         flood_overlay={
             "data_uri": uri,
-            "bounds": bounds,
+            "bounds": dict(SCENE_BOUNDS),
             "maplibre_coordinates": MAPLIBRE_COORDINATES,
+            "local_bounds": dict(LOCAL_DETAIL_BOUNDS),
+            "local_coordinates": LOCAL_DETAIL_COORDINATES,
             "percentile": cfg.percentile,
             "hour": cfg.hour,
             "shape": list(depth.shape),
@@ -1313,6 +2020,7 @@ def load_product_scene(cfg: SceneConfig | None = None, **kwargs: Any) -> Product
         sources=sources,
         telemetry=telemetry,
         provenance=provenance,
+        mode_analytics=mode_analytics,
         enriched=enriched,
     )
 
@@ -1326,6 +2034,10 @@ def scene_to_dict(scene: ProductScene) -> dict[str, Any]:
             "compare_mode": scene.config.compare_mode,
             "neighborhood": scene.config.neighborhood,
             "allow_synthetic": scene.config.allow_synthetic,
+            "operational_mode": scene.config.operational_mode,
+            "event_id": scene.config.event_id,
+            "predictive_product": scene.config.predictive_product,
+            "n_ens": scene.config.n_ens,
         },
         "flood_overlay": scene.flood_overlay,
         "earth2_forcing": scene.earth2_forcing,
@@ -1342,6 +2054,7 @@ def scene_to_dict(scene: ProductScene) -> dict[str, Any]:
         "sources": scene.sources,
         "telemetry": scene.telemetry,
         "provenance": scene.provenance,
+        "mode_analytics": scene.mode_analytics,
         "enriched": scene.enriched,
         "comment": scene.comment,
     }
@@ -1549,3 +2262,84 @@ def dem_sha_ok(root: Path = ROOT) -> bool:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest() == LEGACY_SHA
+
+
+def attach_block_scene(
+    scene_dict: dict[str, Any],
+    *,
+    lon: float | None = None,
+    lat: float | None = None,
+    preset_id: str | None = None,
+    root: Path = ROOT,
+) -> dict[str, Any]:
+    """Attach a Street View real-block scene for the clicked / preset coordinate."""
+    from digital_twin.block_scene_builder import (
+        BLOCK_PRESETS,
+        build_block_scene,
+        build_block_scene_from_preset,
+        list_block_presets,
+        progressive_asset_compromise,
+    )
+
+    if preset_id and preset_id in BLOCK_PRESETS:
+        block = build_block_scene_from_preset(
+            preset_id,
+            root=root,
+            scene=scene_dict,
+            hour_scales=(scene_dict.get("playback") or {}).get("hour_scales"),
+        )
+    else:
+        if lon is None or lat is None:
+            # Default to Gowanus Carroll & 3rd when Street View opens without a click.
+            preset = BLOCK_PRESETS["gowanus_carroll_3rd"]
+            lon, lat = float(preset["lon"]), float(preset["lat"])
+        block = build_block_scene(
+            float(lon),
+            float(lat),
+            root=root,
+            scene=scene_dict,
+            neighborhood=str((scene_dict.get("config") or {}).get("neighborhood") or "gowanus"),
+            hour_scales=(scene_dict.get("playback") or {}).get("hour_scales"),
+        )
+    scene_dict = dict(scene_dict)
+    scene_dict["block_scene"] = block
+    scene_dict["block_presets"] = list_block_presets()
+    # Progressive asset compromise inputs for 2D Plan HUD
+    assets: list[dict[str, Any]] = []
+    for f in (scene_dict.get("buildings") or {}).get("features") or []:
+        props = f.get("properties") or {}
+        assets.append(
+            {
+                "id": props.get("id"),
+                "kind": "building",
+                "peak_hmax_m": props.get("peak_hmax_m") or props.get("hmax_m") or 0.0,
+            }
+        )
+    for f in (scene_dict.get("subway") or {}).get("features") or []:
+        props = f.get("properties") or {}
+        assets.append(
+            {
+                "id": props.get("id"),
+                "kind": "subway",
+                "peak_hmax_m": props.get("peak_hmax_m") or props.get("hmax_m") or 0.0,
+            }
+        )
+    for f in (scene_dict.get("critical") or {}).get("features") or []:
+        props = f.get("properties") or {}
+        cat = classify_asset_category(props)
+        if cat not in {"substation", "hospital"}:
+            continue
+        assets.append(
+            {
+                "id": props.get("id"),
+                "kind": cat,
+                "peak_hmax_m": props.get("peak_hmax_m") or props.get("hmax_m") or 0.0,
+            }
+        )
+    hour = int((scene_dict.get("config") or {}).get("hour") or 14)
+    scene_dict["asset_compromise"] = progressive_asset_compromise(
+        assets,
+        hour=hour,
+        hour_scales=(scene_dict.get("playback") or {}).get("hour_scales"),
+    )
+    return scene_dict

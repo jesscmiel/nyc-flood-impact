@@ -6,6 +6,7 @@ import { topBreaches as computeTopBreaches } from "@/lib/assets";
 import type { PickingInfo } from "@deck.gl/core";
 import { BitmapLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
 import type {
+  BasemapMode,
   ClassifiedAsset,
   DispatchRouteOverlay,
   EventMode,
@@ -36,7 +37,6 @@ const ESRI_WORLD_IMAGERY =
 const ESRI_DARK_GRAY =
   "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}";
 
-type BasemapMode = "satellite" | "dark";
 const FLOOD_DEPTH_MIN = 0.02;
 const ASSET_THRESHOLD_M = 0.15;
 const ROAD_CLOSURE_M = 0.3;
@@ -55,9 +55,9 @@ const CONUS_COORDINATES: [[number, number], [number, number], [number, number], 
 const LIVE_STEPS = 37;
 const HIST_STEPS = 145;
 const PRELOAD_CONCURRENCY = 8;
-const STEP_OPACITY = 0.88;
-/** Radar & Precip: vivid at CONUS/regional zoom, tapering at NYC street level so infrastructure stays legible. */
-const RADAR_ZOOM_OPACITY: maplibregl.ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 9, 0.72, 13, 0.25];
+const STEP_OPACITY = 0.42;
+/** Radar & Precip: readable at CONUS/regional zoom, then fade so the city basemap stays visible. */
+const RADAR_ZOOM_OPACITY: maplibregl.ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 9, 0.38, 13, 0.16];
 const OVERLAY_HALO = "#090d16";
 /** Infrastructure that can be "compromised" (sensors / 311 points / GI are not). */
 const INFRA_TYPES = new Set(["building", "subway", "hospital", "substation"]);
@@ -284,10 +284,7 @@ function buildBasemapStyle(mode: BasemapMode): maplibregl.StyleSpecification {
         tiles: rasterTiles,
         tileSize: 256,
         maxzoom: 18,
-        attribution:
-          mode === "satellite"
-            ? "Esri World Imagery"
-            : "Esri Canvas Dark Gray",
+        attribution: "",
       },
       [OSM_PLANET_SOURCE]: {
         type: "vector",
@@ -971,7 +968,14 @@ export interface MapCanvasProps {
   stepMinutes?: number;
   eventMode?: EventMode;
   viewMode: MapViewMode;
-  onViewMode: (m: MapViewMode) => void;
+  activeLayer: MapLayerId;
+  onActiveLayer: (id: MapLayerId) => void;
+  showGoes: boolean;
+  showRadarTiles: boolean;
+  showAllAssets: boolean;
+  showAssetKey: boolean;
+  onShowAssetKey: (v: boolean) => void;
+  basemapMode: BasemapMode;
   forceLayer?: MapLayerId | null;
   dispatchRoutes?: DispatchRouteOverlay[] | null;
   selectedAssetId?: string | null;
@@ -997,7 +1001,14 @@ export function MapCanvas({
   stepMinutes = 0,
   eventMode = "historical",
   viewMode,
-  onViewMode,
+  activeLayer,
+  onActiveLayer,
+  showGoes,
+  showRadarTiles,
+  showAllAssets,
+  showAssetKey,
+  onShowAssetKey,
+  basemapMode,
   forceLayer,
   dispatchRoutes,
   selectedAssetId = null,
@@ -1017,19 +1028,14 @@ export function MapCanvas({
   const viewModeRef = useRef<MapViewMode>(viewMode);
   viewModeRef.current = viewMode;
   const [tooltip, setTooltip] = useState<{ x: number; y: number; html: string } | null>(null);
-  const [activeLayer, setActiveLayer] = useState<MapLayerId>("flood");
-  const [showGoes, setShowGoes] = useState(true);
-  const [showRadarTiles, setShowRadarTiles] = useState(true);
-  const [showAllAssets, setShowAllAssets] = useState(false);
+  const show311 = activeLayer === "311";
   const inundatedSigRef = useRef("");
-  const [show311, setShow311] = useState(false);
-  const [basemapMode, setBasemapMode] = useState<BasemapMode>("satellite");
   const basemapModeRef = useRef<BasemapMode>(basemapMode);
   basemapModeRef.current = basemapMode;
 
   useEffect(() => {
-    if (forceLayer === "flood" || forceLayer === "radar" || forceLayer === "311") setActiveLayer(forceLayer);
-  }, [forceLayer]);
+    if (forceLayer === "flood" || forceLayer === "radar" || forceLayer === "311") onActiveLayer(forceLayer);
+  }, [forceLayer, onActiveLayer]);
 
   const cells: FloodCell[] = scene?.flood_cells ?? [];
   const assets: ClassifiedAsset[] = scene?.assets ?? scene?.classified_assets ?? [];
@@ -1058,10 +1064,18 @@ export function MapCanvas({
   const isLive = eventMode === "live" || sceneMode === "live" || String(scene?.config?.operational_mode || "") === "live";
   /** Frame index into flood_cells series (live = 10m step index; historical = hour). */
   const frameIdx = isLive ? currentHour : currentHour;
-  const compromisedCount = useMemo(
-    () => (dryClear ? 0 : compromisedPoints(assets, frameIdx).length),
-    [assets, frameIdx, dryClear],
-  );
+  const compromisedCount = useMemo(() => {
+    if (dryClear) return 0;
+    const pts = compromisedPoints(assets, frameIdx);
+    const seen = new Set(pts.map((p) => p.id));
+    let extra = 0;
+    for (const fp of scene?.building_footprints_3d ?? []) {
+      const id = String(fp.id || "");
+      if (id && seen.has(id)) continue;
+      if (hourVal(fp.depth_hourly, frameIdx) >= ASSET_THRESHOLD_M) extra += 1;
+    }
+    return pts.length + extra;
+  }, [assets, frameIdx, dryClear, scene?.building_footprints_3d]);
   const rasterBounds: RasterBounds = useMemo(() => {
     if (flood?.bounds) {
       return {
@@ -1087,7 +1101,7 @@ export function MapCanvas({
           beforeId: OVERLAY_ANCHOR,
           image: flood.data_uri,
           bounds: bitmapBounds,
-          opacity: 0.18,
+          opacity: 0.12,
           pickable: false,
           parameters: noDepth,
         }),
@@ -1103,7 +1117,7 @@ export function MapCanvas({
             beforeId: OVERLAY_ANCHOR,
             image: floodCanvas,
             bounds: bitmapBounds,
-            opacity: 0.82,
+            opacity: 0.4,
             pickable: false,
             parameters: noDepth,
           }),
@@ -1134,7 +1148,7 @@ export function MapCanvas({
     // Legacy deck.gl PathLayer chords intentionally removed.
 
     // Circles only when 311 Reports is active — no stray breach / triage dots.
-    if ((show311 || activeLayer === "311") && reports311.length) {
+    if (show311 && reports311.length) {
       result.push(
         new ScatterplotLayer({
           id: "nyc-311-flood-pins",
@@ -1191,7 +1205,7 @@ export function MapCanvas({
       style: buildBasemapStyle(basemapModeRef.current),
       center: NYC_CENTER,
       zoom: NYC_ZOOM,
-      attributionControl: {},
+      attributionControl: false,
       pitch: viewMode === "3D" ? CITY_3D_PITCH : 0,
       bearing: viewMode === "3D" ? CITY_3D_BEARING : 0,
       maxPitch: 85,
@@ -2015,209 +2029,98 @@ export function MapCanvas({
     };
   }, []);
 
-  const layerBtns: { id: MapLayerId; label: string }[] = [
-    { id: "flood", label: "Flood Depth" },
-    { id: "radar", label: "Radar & Precip" },
-    { id: "311", label: "311 Reports" },
-  ];
+  const arterialCount = dryClear
+    ? 0
+    : assets.filter(
+        (a) =>
+          (a.type || "") === "road" &&
+          isValidStreetCenterline(a.path as number[][] | undefined) &&
+          hourVal(a.depth_hourly, frameIdx) >= ROAD_CLOSURE_M,
+      ).length;
 
   return (
     <div className="absolute inset-0">
       <div ref={containerRef} className="h-full w-full" role="application" aria-label="Flood map" />
 
-      <div className="pointer-events-auto absolute left-3 top-24 z-30 space-y-2">
-        <div className="desk-glass rounded-lg px-2 py-1.5">
-          <p className="mb-1 font-mono text-[9px] uppercase tracking-wider text-slate-500">Map layers</p>
-          <div className="flex flex-col gap-1">
-            {layerBtns.map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                className={`desk-seg-btn text-left ${activeLayer === b.id ? "!bg-cyan-500/20" : ""}`}
-                data-active={activeLayer === b.id}
-                onClick={() => {
-                  setActiveLayer(b.id);
-                  if (b.id === "311") setShow311(true);
-                }}
-              >
-                {b.label}
-              </button>
-            ))}
-            {isLive ? (
-              <>
-                <button
-                  type="button"
-                  className={`desk-seg-btn text-left ${showGoes ? "!bg-sky-500/20" : ""}`}
-                  data-active={showGoes}
-                  onClick={() => setShowGoes((v) => !v)}
-                >
-                  Live GOES Cloud Cover
-                </button>
-                <button
-                  type="button"
-                  className={`desk-seg-btn text-left ${showRadarTiles ? "!bg-emerald-500/20" : ""}`}
-                  data-active={showRadarTiles}
-                  onClick={() => setShowRadarTiles((v) => !v)}
-                >
-                  StormScope Radar
-                </button>
-              </>
-            ) : null}
-          </div>
-        </div>
-        <div className="desk-glass rounded-lg px-2 py-1.5 font-mono text-[10px] text-slate-200" data-tour="kpi-strip">
-          <p className="text-[9px] uppercase tracking-wider text-slate-500">
-            Compromised @ {isLive ? `+${stepMinutes}m` : `+${stepMinutes}m`}
-          </p>
-          {scene?.loss?.total_musd != null ? (
-            <p data-testid="kpi-loss">Est. loss ${Math.round(Number(scene.loss.total_musd))}M</p>
-          ) : null}
-          <p>Top breaches {dryClear ? 0 : topBreaches.length}</p>
-          <p data-testid="compromised-assets-count">Compromised assets {compromisedCount}</p>
-          <p>
-            Flooded arterials{" "}
-            {dryClear
-              ? 0
-              : assets.filter(
-                  (a) =>
-                    (a.type || "") === "road" &&
-                    isValidStreetCenterline(a.path as number[][] | undefined) &&
-                    hourVal(a.depth_hourly, frameIdx) >= ROAD_CLOSURE_M,
-                ).length}
-          </p>
-          {dryClear ? <p className="text-emerald-300/90">Live dry gate · 0.00 in/hr</p> : null}
-          <p className="text-slate-500" data-testid="reports-311-count">
-            311 reports {reports311.length}
-          </p>
-          <button
-            type="button"
-            className={`pointer-events-auto mt-1 rounded border px-1.5 py-0.5 text-[9px] ${showAllAssets ? "border-cyan-400/60 text-cyan-200" : "border-slate-600 text-slate-400"}`}
-            aria-pressed={showAllAssets}
-            data-testid="show-all-assets"
-            title="Street zoom (≥ 12.5) shows only critical lifelines by default"
-            onClick={() => setShowAllAssets((v) => !v)}
-          >
-            {showAllAssets ? "Lifelines only" : `Show all ${compromisedCount} assets`}
-          </button>
-        </div>
-      </div>
-
-      {/* Unified top-right stack: Row A controls, Row B weather — never overlap */}
       <div
-        className="pointer-events-none absolute right-3 top-20 z-30 flex flex-col items-end gap-3"
-        data-testid="map-top-right-stack"
+        className="desk-glass pointer-events-auto absolute left-3 top-16 z-30 max-w-[min(22rem,calc(100vw-5.5rem))] rounded-full px-3 py-1.5 font-mono text-[10px] text-slate-200"
+        data-tour="kpi-strip"
       >
-        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2" data-testid="map-controls-row">
-          <div
-            className="desk-seg !gap-0 overflow-hidden rounded-lg border border-slate-700/80 bg-slate-950/95 shadow-xl backdrop-blur-md"
-            role="group"
-            aria-label="Basemap"
-          >
-            {(
-              [
-                { id: "satellite" as const, label: "Satellite" },
-                { id: "dark" as const, label: "Dark" },
-              ] as const
-            ).map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                className={`desk-seg-btn px-2.5 py-1.5 font-mono text-[10px] ${
-                  basemapMode === b.id ? "!bg-amber-500/25 text-amber-100" : "text-slate-300"
-                }`}
-                data-active={basemapMode === b.id}
-                data-testid={`basemap-${b.id}`}
-                aria-pressed={basemapMode === b.id}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setBasemapMode(b.id);
-                }}
-              >
-                {b.label}
-              </button>
-            ))}
-          </div>
-          <div
-            className="desk-seg !gap-0 overflow-hidden rounded-lg border border-slate-700/80 bg-slate-950/95 shadow-xl backdrop-blur-md"
-            role="group"
-            aria-label="2D or 3D map"
-          >
-            {(["2D", "3D"] as MapViewMode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={`desk-seg-btn min-w-[3.25rem] px-3 py-1.5 text-center font-mono text-[11px] ${
-                  viewMode === m ? "!bg-cyan-500/25 text-cyan-100" : "text-slate-300"
-                }`}
-                data-active={viewMode === m}
-                data-testid={`viewmode-${m}`}
-                aria-pressed={viewMode === m}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onViewMode(m);
-                }}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-          <div
-            className="desk-seg !gap-0 overflow-hidden rounded-lg border border-slate-700/80 bg-slate-950/95 shadow-xl backdrop-blur-md"
-            role="group"
-            aria-label="Quick zoom"
-          >
-            {(
-              [
-                { id: "conus", label: "CONUS", zoom: ZOOM_CONUS, center: CONUS_CENTER },
-                { id: "tri", label: "Tri-State", zoom: ZOOM_TRISTATE, center: NYC_CENTER },
-                { id: "nyc", label: "NYC", zoom: ZOOM_NYC, center: NYC_CENTER },
-              ] as const
-            ).map((z) => (
-              <button
-                key={z.id}
-                type="button"
-                className="desk-seg-btn px-2.5 py-1.5 font-mono text-[10px] text-slate-300"
-                data-testid={`frame-view-${z.id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const map = mapRef.current;
-                  if (!map) return;
-                  map.easeTo({
-                    center: z.center,
-                    zoom: z.zoom,
-                    pitch: z.id === "nyc" && viewMode === "3D" ? CITY_3D_PITCH : 0,
-                    bearing: z.id === "nyc" && viewMode === "3D" ? CITY_3D_BEARING : 0,
-                    duration: 700,
-                  });
-                }}
-              >
-                {z.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        {weatherSlot ? (
-          <div className="pointer-events-auto w-[min(26rem,calc(100vw-1.5rem))]" data-testid="weather-slot">
-            {weatherSlot}
-          </div>
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          {scene?.loss?.total_musd != null ? (
+            <span data-testid="kpi-loss">
+              Est. loss $
+              {Math.round(
+                Number(
+                  scene.loss.total_by_step?.[Math.min(frameIdx, (scene.loss.total_by_step.length || 1) - 1)] ??
+                    scene.loss.total_musd,
+                ),
+              )}
+              M
+            </span>
+          ) : null}
+          <span data-testid="compromised-assets-count">{compromisedCount} assets</span>
+          <span>{dryClear ? 0 : topBreaches.length} breaches</span>
+          <span>{arterialCount} arterials</span>
+        </p>
+        {scene?.loss?.total_musd != null ? (
+          <p className="text-[9px] text-slate-500" data-testid="kpi-loss-scope">
+            Scene inventory · this step
+            {!isLive && scene.loss.citywide_reference?.repair_recovery_musd
+              ? ` · NYCEM Ida ~$${Math.round(Number(scene.loss.citywide_reference.repair_recovery_musd))}M`
+              : ""}
+          </p>
         ) : null}
+        {dryClear ? <p className="text-emerald-300/90">Live dry gate · 0.00 in/hr</p> : null}
+        <p className="sr-only" data-testid="reports-311-count">
+          311 reports {reports311.length}
+        </p>
+        <span className="sr-only" data-testid="show-all-assets">
+          {showAllAssets ? "all assets" : "lifelines"}
+        </span>
       </div>
 
-      {activeLayer === "radar" ? (
-        <div className="pointer-events-none absolute bottom-28 left-3 z-30 desk-glass rounded-lg px-3 py-2 font-mono text-[10px] text-slate-200">
-          <p className="mb-1 text-[9px] uppercase tracking-wider text-slate-500">
-            StormScope Plasma · T+{currentHour}h · &lt;15 dBZ clear
-          </p>
-          <div className="flex items-center gap-2">
-            <span className="inline-block h-2 w-4 rounded-sm" style={{ background: "#3b0f70" }} /> 15
-            <span className="inline-block h-2 w-4 rounded-sm" style={{ background: "#9c2981" }} /> 24
-            <span className="inline-block h-2 w-4 rounded-sm" style={{ background: "#de4968" }} /> 34
-            <span className="inline-block h-2 w-4 rounded-sm" style={{ background: "#f97316" }} /> 46
-            <span className="inline-block h-2 w-4 rounded-sm" style={{ background: "#fde047" }} /> 58+
+      {weatherSlot ? (
+        <div
+          className="pointer-events-auto absolute right-3 top-16 z-30 w-[min(22rem,calc(100vw-1.5rem))]"
+          data-testid="weather-slot"
+        >
+          {weatherSlot}
+        </div>
+      ) : null}
+
+      {showAssetKey ? (
+        <div
+          className="pointer-events-auto absolute bottom-[7.25rem] right-3 z-30 desk-glass w-[min(16.5rem,calc(100vw-1.5rem))] rounded-lg px-3 py-2 font-mono text-[10px] text-slate-200"
+          data-testid="asset-key"
+        >
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <p className="text-[9px] uppercase tracking-wider text-slate-500">Compromised assets</p>
+            <button
+              type="button"
+              className="rounded border border-slate-600 px-1.5 py-0.5 text-[9px] text-slate-400"
+              data-testid="hide-asset-key"
+              onClick={() => onShowAssetKey(false)}
+            >
+              Hide
+            </button>
           </div>
+          <ul className="space-y-1">
+            <li className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: ASSET_CYAN }} />
+              ≥ 0.15 m · compromised
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: ROAD_AMBER }} />
+              ≥ 0.30 m · elevated / arterial closed
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: ROAD_CRIMSON }} />
+              &gt; 0.50 m · critical
+            </li>
+            <li className="flex items-center gap-2 text-slate-400">Hospital · substation · subway · approach</li>
+            <li className="flex items-center gap-2 text-slate-400">Flooded arterials drawn as amber / crimson lines</li>
+          </ul>
         </div>
       ) : null}
 

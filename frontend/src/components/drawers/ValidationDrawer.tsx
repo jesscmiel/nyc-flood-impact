@@ -38,7 +38,7 @@ export function ValidationDrawer({ scene, hour, sewer, onClose, eventId }: Valid
   }
 
   return (
-    <aside className="desk-drawer left-3 top-24 !max-h-[min(84vh,760px)] !w-[min(470px,94vw)]">
+    <aside className="desk-drawer left-3 top-16 !max-h-[min(84vh,760px)] !w-[min(470px,94vw)]">
       <div className="flex items-center justify-between border-b border-desk-border px-3 py-2">
         <h2 className="text-sm font-semibold text-cyan-100">Validation & archive</h2>
         <button type="button" className="desk-btn !px-1.5" onClick={onClose} aria-label="Close">

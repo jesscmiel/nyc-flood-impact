@@ -19,6 +19,7 @@ import type {
   DispatchRouteOverlay,
   DrawerId,
   EventMode,
+  BasemapMode,
   MapLayerId,
   MapViewMode,
   Quantile,
@@ -36,10 +37,23 @@ export default function App() {
   const [assimilate, setAssimilate] = useState(true);
   const [openDrawer, setOpenDrawer] = useState<DrawerId | null>(null);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const copilotChat = useCopilotChat();
   /** Copilot "open cuOpt" recommendation: remount the drawer with the recommended vehicle and run it. */
   const [dispatchLaunch, setDispatchLaunch] = useState<{ vehicle: VehicleType; nonce: number } | null>(null);
   const [mapMode, setMapMode] = useState<MapViewMode>("2D");
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>("satellite");
+  const [activeLayer, setActiveLayer] = useState<MapLayerId>("flood");
+  const [showGoes, setShowGoes] = useState(true);
+  const [showRadarTiles, setShowRadarTiles] = useState(true);
+  const [showAllAssets, setShowAllAssets] = useState(false);
+  const [showAssetKey, setShowAssetKey] = useState(() => {
+    try {
+      return window.localStorage.getItem("nyc_flood_asset_key_hidden") === "0";
+    } catch {
+      return false;
+    }
+  });
   const [gpu, setGpu] = useState<string | undefined>();
   const [forceLayer, setForceLayer] = useState<MapLayerId | null>(null);
   const [dispatchRoutes, setDispatchRoutes] = useState<DispatchRouteOverlay[] | null>(null);
@@ -69,6 +83,7 @@ export default function App() {
   }, []);
   /** forceLayer is edge-triggered in the map: set, then release so the same layer can be forced again. */
   const pulseLayer = useCallback((id: MapLayerId) => {
+    setActiveLayer(id);
     setForceLayer(id);
     window.setTimeout(() => setForceLayer(null), 80);
   }, []);
@@ -234,6 +249,7 @@ export default function App() {
     e.assetDone = -1;
     void prefetchCosmos(84, "ida_2021").catch(() => undefined); // ~30 s real VLM run → resident before step 5
     setCopilotOpen(tourStep === 6); // the Copilot owns the left slot in step 7 only
+    setOptionsOpen(tourStep === 2); // P90 / sewer live in Options
     setDispatchLaunch(tourStep === 5 ? { vehicle: "ambulance", nonce: 1000 + e.seq } : null); // baseline, as the Copilot quotes
     setEventMode("historical");
     setMapMode("2D");
@@ -306,6 +322,7 @@ export default function App() {
     setTourStep(null);
     setOpenDrawer(null);
     setCopilotOpen(false);
+    setOptionsOpen(false);
     setSelectedAssetId(null);
     setDispatchLaunch(null);
     setQuantile("P50"); // clean defaults to explore from
@@ -422,7 +439,21 @@ export default function App() {
         stepMinutes={timeline.stepMinutes}
         eventMode={eventMode}
         viewMode={mapMode}
-        onViewMode={setMapMode}
+        activeLayer={activeLayer}
+        onActiveLayer={setActiveLayer}
+        showGoes={showGoes}
+        showRadarTiles={showRadarTiles}
+        showAllAssets={showAllAssets}
+        showAssetKey={showAssetKey}
+        onShowAssetKey={(v) => {
+          setShowAssetKey(v);
+          try {
+            window.localStorage.setItem("nyc_flood_asset_key_hidden", v ? "0" : "1");
+          } catch {
+            /* private mode */
+          }
+        }}
+        basemapMode={basemapMode}
         forceLayer={forceLayer}
         dispatchRoutes={dispatchRoutes}
         selectedAssetId={selectedAssetId}
@@ -432,22 +463,16 @@ export default function App() {
         snapshotId={readySnapshot /* both modes: the map pre-warms the Live stack while Historical is on screen */}
         liveSteps={liveSteps}
         onPreload={onPreload}
-        weatherSlot={
-          <WeatherWidget
-            mode={eventMode}
-            hour={timeline.hour}
-            stepMinutes={timeline.stepMinutes}
-            eventId={eventId}
-            scene={scene}
-          />
-        }
       />
 
       <TopBar
         onDemo={() => setTourStep(0)}
         demoActive={tourStep != null}
         eventMode={eventMode}
-        onEventMode={setEventMode}
+        onEventMode={(m) => {
+          setEventMode(m);
+          if (m === "historical") setActiveLayer("flood");
+        }}
         scenario={scenario}
         onScenario={setScenario}
         quantile={quantile}
@@ -460,6 +485,39 @@ export default function App() {
         onToggleDrawer={toggleDrawer}
         copilotOpen={copilotOpen}
         onToggleCopilot={toggleCopilot}
+        optionsOpen={optionsOpen}
+        onOptionsOpen={setOptionsOpen}
+        mapMode={mapMode}
+        onMapMode={setMapMode}
+        basemapMode={basemapMode}
+        onBasemapMode={setBasemapMode}
+        activeLayer={activeLayer}
+        onActiveLayer={setActiveLayer}
+        showGoes={showGoes}
+        onShowGoes={setShowGoes}
+        showRadarTiles={showRadarTiles}
+        onShowRadarTiles={setShowRadarTiles}
+        showAllAssets={showAllAssets}
+        onShowAllAssets={setShowAllAssets}
+        showAssetKey={showAssetKey}
+        onShowAssetKey={(v) => {
+          setShowAssetKey(v);
+          try {
+            window.localStorage.setItem("nyc_flood_asset_key_hidden", v ? "0" : "1");
+          } catch {
+            /* private mode */
+          }
+        }}
+        onFlyFrame={(preset) => flyView(preset, preset === "nyc" ? 12.2 : undefined)}
+        weatherSlot={
+          <WeatherWidget
+            mode={eventMode}
+            hour={timeline.hour}
+            stepMinutes={timeline.stepMinutes}
+            eventId={eventId}
+            scene={scene}
+          />
+        }
         healthGpu={gpu}
         loading={loading}
         error={error}
@@ -500,7 +558,7 @@ export default function App() {
 
       {preloadPill || preload.phase === "error" ? (
         <div
-          className="pointer-events-none absolute left-1/2 top-[3.6rem] z-40 -translate-x-1/2 whitespace-nowrap rounded-full border border-cyan-400/50 bg-slate-950/95 px-3 py-1 font-mono text-[11px] text-cyan-100 shadow-xl"
+          className="pointer-events-none absolute left-1/2 top-16 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-cyan-400/50 bg-slate-950/95 px-3 py-1 font-mono text-[11px] text-cyan-100 shadow-xl"
           data-testid="preload-pill"
           role="status"
         >
@@ -602,9 +660,6 @@ export default function App() {
         />
       ) : null}
 
-      <div className="pointer-events-none absolute bottom-24 left-3 z-20 max-w-md font-mono text-[10px] text-slate-600">
-        Research screening — not official NWS guidance
-      </div>
     </div>
   );
 }

@@ -24,7 +24,7 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     title: "Tail risk & drainage stress test",
-    copy: "P90 rain with 60% sewer blockage shows storm-drain surcharge compounding the loss live. Leaving this step restores P50 / 0%.",
+    copy: "Open the cog to set P90 rain with 60% sewer blockage. Storm-drain surcharge compounds the loss live. Leaving this step restores P50 / 0%.",
     spot: ["ensemble", "kpi-strip"],
   },
   {

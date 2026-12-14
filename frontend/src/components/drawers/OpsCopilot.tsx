@@ -137,7 +137,7 @@ export function OpsCopilot({
   }, [spotId]);
 
   return (
-    <aside className="desk-drawer left-3 top-24 !max-h-[min(74vh,600px)]" data-testid="ops-copilot" aria-label="Ops Copilot">
+    <aside className="desk-drawer left-3 top-16 !max-h-[min(74vh,600px)]" data-testid="ops-copilot" aria-label="Ops Copilot">
       <header className="border-b border-slate-700/60 px-3 py-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">

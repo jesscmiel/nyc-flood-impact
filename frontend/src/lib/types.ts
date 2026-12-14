@@ -3,6 +3,8 @@ export type ScenarioId = "S01" | "S02" | "S03" | "S04" | "S05" | "S06" | "S07";
 export type Quantile = "P10" | "P50" | "P90";
 export type SewerClog = 0 | 30 | 60;
 export type MapViewMode = "2D" | "3D";
+export type BasemapMode = "satellite" | "dark";
+export type MapLayerId = "flood" | "radar" | "311";
 export type DrawerId = "triage" | "cosmos" | "validation" | "dispatch";
 
 // ── NVIDIA Agentic Decision Support (Ops Copilot) ──
@@ -180,11 +182,18 @@ export interface SceneLoss {
   method?: string;
   evaluated_at?: string;
   total_musd?: number;
+  total_by_step?: number[];
+  n_damaged_by_step?: number[];
   sectors?: Record<"buildings" | "lifelines_transit" | "arterial_roads", LossSector>;
   basis?: string[];
   bias_adjusted?: { depth_bias_m: number; total_musd: number; sectors: Record<string, LossSector> };
   bias_source?: string;
   error?: string;
+  citywide_reference?: {
+    source?: string;
+    damaged_buildings?: number;
+    repair_recovery_musd?: number;
+  };
 }
 
 export interface FloodCell {
@@ -238,8 +247,6 @@ export interface LiveStatus {
   timeline_mode?: string;
   peak_step?: number;
 }
-
-export type MapLayerId = "flood" | "radar" | "311";
 
 export interface WeatherLiveResponse {
   ok?: boolean;

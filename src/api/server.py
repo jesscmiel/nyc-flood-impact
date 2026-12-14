@@ -305,7 +305,7 @@ def _scene_cache_key(
         int(sewer_clogging),
         bool(assimilate_live),
         str(mode),
-        "icechunk-311-v1+loss-v2",
+        "icechunk-311-v1+loss-v4",
     )
 
 
@@ -550,6 +550,29 @@ def _nearest_cell_depth_hourly(lon: float, lat: float, flood_cells: list[dict[st
     for i in range(n):
         vals = [s[i] if i < len(s) else 0.0 for s in series_list]
         out.append(round(max(vals), 4))
+    return out
+
+
+def _resample_footprint_depths(
+    footprints: list[dict[str, Any]],
+    flood_cells: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Replace cached 3D-city hydrographs with depths sampled from this scene's flood cells."""
+    out: list[dict[str, Any]] = []
+    for fp in footprints or []:
+        row = dict(fp)
+        poly = row.get("polygon") or []
+        try:
+            xs = [float(p[0]) for p in poly]
+            ys = [float(p[1]) for p in poly]
+            lon, lat = sum(xs) / len(xs), sum(ys) / len(ys)
+        except (TypeError, ValueError, IndexError, ZeroDivisionError):
+            out.append(row)
+            continue
+        hourly = _nearest_cell_depth_hourly(lon, lat, flood_cells)
+        row["depth_hourly"] = hourly
+        row["peak_depth_m"] = round(max(hourly) if hourly else 0.0, 4)
+        out.append(row)
     return out
 
 
@@ -954,10 +977,13 @@ def _build_cockpit_payload(
             )
         except Exception:
             live.setdefault("building_footprints_3d", [])
+        flood_cells_live = list(live.get("flood_cells") or [])
+        live["building_footprints_3d"] = _resample_footprint_depths(
+            live.get("building_footprints_3d") or [], flood_cells_live
+        )
         # Enrich live assets with footprints + arterial road polylines
         live_assets = list(live.get("assets") or live.get("classified_assets") or [])
         live_assets = _attach_building_polygons(live_assets, live.get("building_footprints_3d") or [])
-        flood_cells_live = list(live.get("flood_cells") or [])
         road_stats_live: dict[str, Any] = {}
         road_assets = _build_road_path_assets(flood_cells_live, stats=road_stats_live)
         if road_assets:
@@ -1077,6 +1103,7 @@ def _build_cockpit_payload(
         building_footprints_3d = build_building_footprints_3d(allow_network=False, use_cache=True)
     except Exception:
         building_footprints_3d = []
+    building_footprints_3d = _resample_footprint_depths(building_footprints_3d, flood_cells)
     assets = _attach_building_polygons(assets, building_footprints_3d)
     # Continuous flooded arterial polylines snapped to OSM centerlines
     road_stats: dict[str, Any] = {}
@@ -1123,7 +1150,7 @@ def _build_cockpit_payload(
         "henri_2021": "AUG 21, 2021",
     }.get(event_id, event_id.upper().replace("_", " "))
     storm_start = STORM_CLOCK_START.get(event_id, "2021-09-01T12:00:00-04:00")
-    # Upsample building depth series to 10m when present
+    # Footprints already carry scene-sampled 10-min depths; upsample only leftover series.
     for b in building_footprints_3d:
         if "depth_hourly" in b and len(b.get("depth_hourly") or []) != HIST_N_STEPS:
             b["depth_hourly"] = _upsample_to_10m(b.get("depth_hourly") or [])
@@ -1302,7 +1329,7 @@ def _attach_asset_locations(assets: list[dict[str, Any]]) -> None:
 def _attach_scene_loss(payload: dict[str, Any]) -> None:
     """HAZUS-style sector loss + per-asset damage (replaces the old $85k/m heuristic KPI)."""
     try:
-        from impact.scene_loss import attach_asset_losses, scene_loss
+        from impact.scene_loss import attach_asset_losses, merge_loss_inventory, scene_loss
 
         vm = payload.get("loss_bias_reference") or payload.get("validation_metrics") or {}
         bias = vm.get("bias_m") if vm.get("status") == "ok" and int(vm.get("n_floodnet") or 0) >= 3 else None
@@ -1310,7 +1337,8 @@ def _attach_scene_loss(payload: dict[str, Any]) -> None:
         assets = list(payload.get("assets") or [])
         _attach_asset_locations(assets)
         attach_asset_losses(assets, depth_bias_m=bias_f)
-        loss = scene_loss(assets, depth_bias_m=bias_f)
+        priced = merge_loss_inventory(assets, payload.get("building_footprints_3d") or [])
+        loss = scene_loss(priced, depth_bias_m=bias_f)
         if bias_f is not None:
             loss["bias_source"] = f"FloodNet peak-depth bias of the unperturbed model (n={vm.get('n_floodnet')} sensors, Validate)"
         kpis = dict(payload.get("kpis") or {})
