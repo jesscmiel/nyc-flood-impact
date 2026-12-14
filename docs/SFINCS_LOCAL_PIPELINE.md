@@ -1,13 +1,13 @@
 # SFINCS v2.5.0 local GPU pipeline (Hautacam / RTX 4090)
 
-End-to-end Earth-2 CUDA forcing → SFINCS OpenACC (`deltares/sfincs-gpu:sfincs-v2.5.0-Hautacam`) → COG / PMTiles → Streamlit dashboard on the NYC pilot domain (`sm_89`).
+End-to-end Earth-2 CUDA forcing → SFINCS OpenACC (`deltares/sfincs-gpu:sfincs-v2.5.0-Hautacam`) → COG / PMTiles. The current interactive product is FloodOps (FastAPI + React) on port 8501. Streamlit remains available as `make dashboard` on port 8502.
 
 ## Quick start
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -U pip && pip install -e '.[test,hydro-gpu]'
-pip install streamlit pydeck starlette   # dashboard + PMTiles range mount
+pip install streamlit pydeck starlette   # optional legacy Streamlit dashboard
 
 # Earth-2 historical Ida forcing (CUDA)
 make forcing
@@ -29,8 +29,10 @@ PYTHONPATH=src python -m validation.benchmark_gpu_ensemble --mode historical-ida
 # Audit latest Hautacam sfincs.log (process flags + OpenACC/cc89 footer)
 PYTHONPATH=src python -m validation.audit_sfincs_log --log outputs/sfincs_quadtree_v25/sfincs.log --write-gpu-footer
 
-# Interactive dashboard (percentile selector + PMTiles viewport)
+# FloodOps React + FastAPI (full integration)
 make app
+# Legacy Streamlit cockpit:
+# make dashboard
 ```
 
 ## Hautacam `sfincs.inp` hardening
@@ -69,13 +71,14 @@ Fields include VRAM (`torch.cuda.max_memory_allocated` + `nvidia-smi`), stage la
 
 ```bash
 make app
-# streamlit run src/app/dashboard.py --server.address=0.0.0.0 --server.port=8501
+# PYTHONPATH=src uvicorn api.server:app --host 0.0.0.0 --port 8501
 # → http://localhost:8501
+# UI development: FLOODOPS_UI_DEV=1 make ui-api  and  cd frontend && npm run dev
 ```
 
 ## Sync GPU workstation → MacBook (offline dashboard)
 
-Two-step workflow after a GPU ensemble/benchmark on the RTX 4090 box (`100.99.103.37`):
+Two-step workflow after a GPU ensemble/benchmark on the local CUDA workstation:
 
 ```bash
 # On the workstation — package lightweight dashboard artifacts only
@@ -95,7 +98,8 @@ tar -xzf /path/to/nyc_flood_portable_bundle.tar.gz
 python3 -m venv .venv && source .venv/bin/activate
 pip install -U pip && pip install -e '.[test,hydro-gpu]'
 pip install streamlit pydeck starlette
-make app   # offline Streamlit dashboard against staged COGs / PMTiles
+make dashboard   # optional legacy Streamlit cockpit on port 8502
+make floodops    # FloodOps FastAPI + React UI on port 8501
 ```
 
 `scripts/sync_to_mac.sh` writes `bundle_manifest.json` (SHA-256 per file). After `--pack-tar` it extracts to a temp dir and re-validates checksums before exiting 0.

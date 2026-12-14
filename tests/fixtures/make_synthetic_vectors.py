@@ -101,7 +101,8 @@ def generate_vectors(out_dir: Path) -> dict:
     crit_gdf.to_file(paths["critical_infrastructure"], driver="GeoJSON")
     transit_gdf.to_file(paths["transit_entrances"], driver="GeoJSON")
 
-    summary = {k: str(v) for k, v in paths.items()}
+    repo = Path(__file__).resolve().parents[2]
+    summary = {k: v.resolve().relative_to(repo).as_posix() for k, v in paths.items()}
     summary["counts"] = {
         "census_tracts": len(tracts_gdf),
         "buildings": len(buildings_gdf),

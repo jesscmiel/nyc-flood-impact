@@ -1,6 +1,6 @@
 # NYC Flood Impact — Product Audit & Version Comparison
 
-**Workstation:** Alienware RTX 4090 (`100.99.103.37`)  
+**Workstation:** local CUDA development machine  
 **Audit date:** 2026-12-07  
 **Constraint:** Read-only forensic inspection; this document is the only intentional write from the audit.  
 **Active git tip (committed):** `2599776` on `cursor/flood-susceptibility-cleanup-2c1f`  

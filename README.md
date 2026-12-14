@@ -1,74 +1,78 @@
-# NYC Flood Impact
+# NYC FloodOps
 
-Standalone prototype for an Earth-2–powered NYC flood-impact map (Hurricane Ida remnants, 2021-09-01).
+Interactive NYC flood operations desk: React/TypeScript UI + FastAPI backend.
 
-**Earth2Studio is a dependency only** — not an upstream NVIDIA contribution.
+Research prototype for Hurricane Ida replay and live StormScope nowcasting. **Not NWS. Not decision-grade.**
 
-## Quick open
+The current product is the FloodOps React app served by FastAPI. Older `product_map.html` and Streamlit surfaces remain in the repo for science utilities; they are not the collaborator UI.
+
+## Collaborator UI development
+
+This path is for editing the real FloodOps React application. It does **not** require CUDA, StormScope weights, rasterio, hydromt, or untracked historical archives.
 
 ```bash
-cd /home/jesscmiel/projects/nyc-flood-impact
+git clone <repo-url>
+cd nyc-flood-impact
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e .
-python scripts/build_product_map.py
-cd figures && python3 -m http.server 8765 --bind 127.0.0.1
-# http://127.0.0.1:8765/product_map.html
+pip install -U pip && pip install -e ".[ui,test]"
+cd frontend && npm install && cd ..
+
+# terminal 1 — labeled development fixtures
+FLOODOPS_UI_DEV=1 PYTHONPATH=src uvicorn api.server:app --host 127.0.0.1 --port 8501
+
+# terminal 2 — Vite HMR
+cd frontend && npm run dev
+# http://127.0.0.1:5173
 ```
 
-Worker tip: point Cursor `--worker-dir` at `/home/jesscmiel/projects/nyc-flood-impact`.
+Vite proxies `/api` to `FLOODOPS_API_PROXY` (default `http://127.0.0.1:8501`). Fixture responses are tagged `development_fixture` and the UI shows a **DEVELOPMENT FIXTURE** banner. Those values are not scientific results.
 
-## Product upgrades (5 tracks)
+See [docs/COLLABORATOR.md](docs/COLLABORATOR.md).
 
-| Track | Status | What’s in the repo |
-| --- | --- | --- |
-| **1 Precip credibility** | Partial | Coarse-grid UI notice; bilinear vs nearest display; 2-member ensemble spread layer wired. StormCast/CorrDiff documented as next hooks — **no fake downscaling** / no StormCast run this pass. |
-| **2 Real hydrology** | Partial | Pluvial screening = USGS ~10&nbsp;m terrain + **NLCD 2021 ~30&nbsp;m impervious**. FEMA SFHA + NWM/AHPS context overlays (static/context labels). StormCast/CorrDiff **blocked on `natten`**. SWMM still needs NYC INP. See `docs/hydrology-resolution-options.md`. |
-| **3 Product UI** | Done (MVP) | Event picker (Ida + placeholder), South Queens / citywide extent, clock valid times, `#` URL state, mobile stack layout, sticky disclaimers → `figures/product_map.html`. |
-| **4 Ops path** | Done (MVP) | `scripts/run_live_pipeline.py` + `make live-ida` / `make live`. Freshness notes; exposure scores only — never flood warnings. Auth/hosting deferred. |
-| **5 Validation** | Done (MVP+) | `make validation` → `flood_risk/validation` science pipeline (`science_validation_summary.json` + diags). Legacy Earth2 vs 311: `make validation-legacy`. |
+## Full integration
 
-See also `figures/PRODUCT_README.md` and Project store `docs/product-upgrades-plan.md`.
-
-## Earth2Studio install
+Uses the existing FastAPI science stack when prerequisites are present.
 
 ```bash
-# Sibling editable checkout (recommended on this machine)
-pip install -e /home/jesscmiel/projects/earth2studio
+. .venv/bin/activate
+pip install -e ".[ui,test,science,historical,digital-twin,vision]"
+# GPU extras, installed separately:
+#   CUDA torch matching the local driver
+#   Earth2Studio
+#   pip install --extra-index-url=https://pypi.nvidia.com cuopt-cu13
 
-# Forecast (GPU env)
-python scripts/run_earth2_forecast.py \
-  --init-time 2021-09-01T12:00:00 --steps 4 --members 1 \
-  --output data/forecasts/earth2_precip_ida.nc
+PYTHONPATH=src python scripts/fetch_ida_historical_archives.py   # observed MRMS + GOES-16
+cd frontend && npm install && npm run build && cd ..
+PYTHONPATH=src uvicorn api.server:app --host 0.0.0.0 --port 8501
+# http://127.0.0.1:8501
 ```
 
-Multi-member uncertainty (Track 1):
+Missing GPU / archives produce API errors or capability flags. Full integration does not silently replace StormScope, MRMS, GOES, FloodNet, or 311 observations with fixtures.
+
+## Requirements
+
+| Tool | Version |
+| --- | --- |
+| Python | 3.10+ (3.12–3.14 used in development) |
+| Node.js | 20.x |
+| npm | bundled with Node 20 |
+
+Optional: NVIDIA GPU, Earth2Studio, StormScope / Cosmos weights, `cuopt-cu13`, `usd-core`.
+
+## Tests and build
 
 ```bash
-python scripts/run_earth2_forecast.py --init-time 2021-09-01T12:00:00 --steps 4 --members 4 \
-  --output data/forecasts/earth2_precip_ida_ens.nc
+PYTHONPATH=. pytest tests/ -v
+cd frontend && npm run build
 ```
 
-### Downscaling hooks (not run by default)
+## Architecture
 
-```bash
-# Probe imports in the Earth2Studio venv (weights still required to actually run):
-/home/jesscmiel/projects/earth2studio/.venv/bin/python scripts/document_higher_res_precip.py
-```
-
-- `earth2studio.models.px.StormCast` / `StormCastCONUS` — higher-res regional path when weights + conditioning (often HRRR) allow.
-- `earth2studio.models.dx.CorrDiff*` — diagnostic downscaling after a global prognostic.
-- Observed higher-res precip already in-repo: **MRMS QPE ~1 km**.
-- Policy: prefer real model outputs over interpolating fake resolution.
-
-## Makefile
-
-```bash
-make map          # build product_map.html
-make validation   # science factor pipeline (observed/modeled/synthetic tags + diags)
-make live-ida     # rebuild from existing Ida clipped forecast + MRMS QA assets
-make live INIT=2021-09-01T12:00:00   # GPU forecast via E2S_PYTHON then map
-```
+- `frontend/src/` — React UI (`App.tsx`, `components/`, drawers, `lib/api.ts`)
+- `src/api/server.py` — FastAPI routes; UI-dev fixtures when `FLOODOPS_UI_DEV=1`
+- `src/forcing/`, `src/forecast/`, `src/ingestion/` — live/historical science paths
+- Vite dev: browser → `http://127.0.0.1:5173/api/...` → FastAPI `:8501`
 
 ## License
 
-Apache-2.0 for application code in this repo. Earth2Studio, OSM, NYC Open Data, and NOAA MRMS retain their own terms.
+Apache-2.0 for application code. Earth2Studio, OSM, NYC Open Data, NOAA MRMS/GOES retain their own terms.

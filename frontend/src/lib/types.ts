@@ -63,6 +63,12 @@ export interface HealthResponse {
   dem_sha?: string;
   dem_sha_ok?: boolean;
   frontend_built?: boolean;
+  mode?: string;
+  development_fixture?: boolean;
+  data_class?: string;
+  fixture_label?: string;
+  scientific_result?: boolean;
+  message?: string;
 }
 
 export interface GeoFeatureCollection {

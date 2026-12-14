@@ -374,9 +374,9 @@ def generate_all(out_root: Path | None = None, seed: int = 42) -> dict:
             for lvl in np.unique(mesh["face_level"])
         },
         "dem": dem_info,
-        "cpu_map": str(root / "cpu_baseline" / "sfincs_map.nc"),
-        "gpu_map": str(root / "gpu_candidate" / "sfincs_map.nc"),
-        "dem_path": str(root / "subgrid_dem.tif"),
+        "cpu_map": (root / "cpu_baseline" / "sfincs_map.nc").resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix(),
+        "gpu_map": (root / "gpu_candidate" / "sfincs_map.nc").resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix(),
+        "dem_path": (root / "subgrid_dem.tif").resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix(),
         "huvmin": HUMIN,
         "wet_faces_cpu": int((cpu_fields["hmax"] > HUMIN).sum()),
         "wet_faces_gpu": int((gpu_fields["hmax"] > HUMIN).sum()),

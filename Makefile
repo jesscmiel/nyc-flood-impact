@@ -1,17 +1,21 @@
 PYTHON ?= python3
 VENV ?= .venv
 ACTIVATE = . $(VENV)/bin/activate
-E2S_PYTHON ?= /home/jesscmiel/projects/earth2studio/.venv/bin/python
+E2S_PYTHON ?= python3
 DEMO_TAG ?= demo-ida-v1
+FLOODOPS_HOST ?= 0.0.0.0
+FLOODOPS_PORT ?= 8501
 
-.PHONY: help setup install map validation validation-legacy live-ida live clean desk html access-pack disagreement henri-parity corridor denser-drains nest-exchange live-mrms relativize vendor test ci-guard demo-tag forcing quadtree sfincs-gpu desk-ui benchmark-gpu app pack-mac audit-log
+.PHONY: help setup install map validation validation-legacy live-ida live clean desk html access-pack disagreement henri-parity corridor denser-drains nest-exchange live-mrms relativize vendor test ci-guard demo-tag forcing quadtree sfincs-gpu desk-ui benchmark-gpu app dashboard pack-mac audit-log ui-api floodops frontend-dev fetch-ida-archives
 
 help:
-	@echo "Decision Desk: desk html validation henri-parity corridor denser-drains nest-exchange live-mrms vendor test demo-tag"
-	@echo "Phase 2–4: forcing quadtree sfincs-gpu desk-ui"
-	@echo "GPU ensemble: benchmark-gpu app audit-log pack-mac"
+	@echo "FloodOps UI-dev: ui-api frontend-dev desk-ui"
+	@echo "FloodOps full integration: floodops app fetch-ida-archives"
+	@echo "Decision Desk / science: desk html validation henri-parity corridor denser-drains nest-exchange live-mrms vendor test demo-tag"
+	@echo "Phase 2–4: forcing quadtree sfincs-gpu"
+	@echo "GPU ensemble: benchmark-gpu dashboard audit-log pack-mac"
 	@echo "Legacy: validation-legacy live-ida live clean"
-	@echo "Earth2Studio is a dependency — use E2S_PYTHON for GPU forecasts."
+	@echo "Earth2Studio is a dependency — set E2S_PYTHON to the Earth2Studio interpreter."
 
 forcing:
 	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m forcing.earth2_pipeline --mode historical-ida --n-ens 4
@@ -26,10 +30,26 @@ sfincs-gpu:
 benchmark-gpu:
 	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m validation.benchmark_gpu_ensemble --mode historical-ida --n-ens 16 --strict-gpu
 
-# Streamlit dashboard: full-bleed MapLibre WebGL + Earth-2 panels (0.0.0.0:8501)
+# FloodOps FastAPI + built React frontend (full scientific integration)
 app:
+	$(ACTIVATE) && PYTHONPATH=src uvicorn api.server:app --host $(FLOODOPS_HOST) --port $(FLOODOPS_PORT)
+
+floodops: app
+
+# UI development API: labeled fixtures, no CUDA / StormScope / untracked archives
+ui-api:
+	$(ACTIVATE) && FLOODOPS_UI_DEV=1 PYTHONPATH=src uvicorn api.server:app --host 127.0.0.1 --port $(FLOODOPS_PORT)
+
+frontend-dev:
+	cd frontend && npm install && npm run dev
+
+fetch-ida-archives:
+	$(ACTIVATE) && PYTHONPATH=src python scripts/fetch_ida_historical_archives.py
+
+# Legacy Streamlit cockpit (not the FloodOps React product)
+dashboard:
 	$(ACTIVATE) && PYTHONPATH=src streamlit run src/app/dashboard.py \
-		--server.address=0.0.0.0 --server.port=8501 --server.headless=true
+		--server.address=0.0.0.0 --server.port=8502 --server.headless=true
 
 audit-log:
 	$(ACTIVATE) && PYTHONPATH=src $(PYTHON) -m validation.audit_sfincs_log --log outputs/sfincs_quadtree_v25/sfincs.log --write-gpu-footer
@@ -46,7 +66,7 @@ setup:
 	$(PYTHON) -m venv $(VENV)
 
 install:
-	$(ACTIVATE) && python -m pip install -U pip && python -m pip install -e ".[test]"
+	$(ACTIVATE) && python -m pip install -U pip && python -m pip install -e ".[ui,test,science,historical,digital-twin,vision]"
 
 # Rebuild ranked desk + access demotion (needs depth TIF + exposure GPKG)
 desk:

@@ -55,6 +55,7 @@ export default function App() {
     }
   });
   const [gpu, setGpu] = useState<string | undefined>();
+  const [devFixtureBanner, setDevFixtureBanner] = useState<string | null>(null);
   const [forceLayer, setForceLayer] = useState<MapLayerId | null>(null);
   const [dispatchRoutes, setDispatchRoutes] = useState<DispatchRouteOverlay[] | null>(null);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
@@ -383,7 +384,17 @@ export default function App() {
 
   useEffect(() => {
     fetchHealth()
-      .then((h) => setGpu(h.gpu))
+      .then((h) => {
+        setGpu(h.gpu);
+        if (h.development_fixture) {
+          setDevFixtureBanner(
+            h.fixture_label ||
+              "DEVELOPMENT FIXTURE — not a scientific result. UI development mode is active.",
+          );
+        } else {
+          setDevFixtureBanner(null);
+        }
+      })
       .catch(() => undefined);
   }, []);
 
@@ -533,6 +544,16 @@ export default function App() {
         icechunkLabel={icechunkLabel}
         modelBadge={modelBadge}
       />
+
+      {devFixtureBanner ? (
+        <div
+          className="pointer-events-none absolute left-1/2 top-14 z-50 -translate-x-1/2 rounded-full border border-amber-400/50 bg-amber-950/90 px-3 py-1 font-mono text-[10px] uppercase tracking-wide text-amber-100"
+          data-testid="dev-fixture-banner"
+          role="status"
+        >
+          {devFixtureBanner}
+        </div>
+      ) : null}
 
       <TimelineBar
         mode={eventMode}

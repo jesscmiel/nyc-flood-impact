@@ -238,6 +238,14 @@ def fetch_floodnet_sensors(domain_crs: str, bbox: tuple[float, float, float, flo
     return gdf
 
 
+def _repo_rel(path: Path) -> str:
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(ROOT).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
 def write_gpkg(gdf: gpd.GeoDataFrame, path: Path, layer: str) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -245,7 +253,7 @@ def write_gpkg(gdf: gpd.GeoDataFrame, path: Path, layer: str) -> dict[str, Any]:
     if gdf.empty:
         raise RuntimeError(f"Refusing to write empty validation dataset: {path}")
     gdf.to_file(path, layer=layer, driver="GPKG")
-    return {"path": str(path), "layer": layer, "n_features": int(len(gdf)), "crs": str(gdf.crs)}
+    return {"path": _repo_rel(path), "layer": layer, "n_features": int(len(gdf)), "crs": str(gdf.crs)}
 
 
 def write_offline_synthetic_layers(out: Path, domain_crs: str = "EPSG:2263") -> dict[str, Any]:
@@ -343,7 +351,7 @@ def run_fetch(args: argparse.Namespace) -> dict[str, Any]:
     def _layer(key: str, fetcher):
         path = targets[key]
         if (not args.force) and path.exists():
-            result["layers"][key] = {"path": str(path), "skipped": True}
+            result["layers"][key] = {"path": _repo_rel(path), "skipped": True}
             return
         try:
             result["layers"][key] = write_gpkg(fetcher(), path, key)

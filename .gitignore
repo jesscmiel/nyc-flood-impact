@@ -56,6 +56,17 @@ __pycache__/
 .vscode/
 .DS_Store
 *.swp
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Local model weights / camera caches (never commit)
+*.pt
+*.onnx
+*.safetensors
 
 !/data/forecasts/nyc_precip_ida_citywide.nc
 !/data/raw/infrastructure/
@@ -140,6 +151,17 @@ data/source/
 # Frontend
 frontend/node_modules/
 frontend/dist/
+
+# Local experiments / untracked product trees (never part of the FloodOps handoff)
+/product_v*/
+/product_reconciliation/
+/earth2_integration/
+/adaptive_intervention_studio/
+/master_audit/
+/docs/project_direction/
+error_log.txt
+product_v3_v2_regression_tmp.txt
+logs/
 
 # Phase 2–3 local regenerable outputs
 /data/processed/earth2_forcing/

@@ -18,6 +18,9 @@ IDA_CACHE_PATH = REPO_ROOT / "outputs" / "cache" / "ida_2021_311.geojson"
 IDA_ARCHIVE_GEOJSON = (
     REPO_ROOT / "product_v3" / "demo" / "observations" / "nyc311" / "nyc311_ida_flood_related.geojson"
 )
+# Tracked NYC Open Data Ida extract (observed 311 rows). Used when the optional
+# product_v3 GeoJSON archive is absent from a clean clone.
+IDA_ARCHIVE_JSON = REPO_ROOT / "data" / "raw" / "impacts" / "nyc_311_ida.json"
 CACHE_TTL_S = 300.0
 IDA_WINDOW_START = "2021-09-01T18:00:00"
 IDA_WINDOW_END = "2021-09-02T12:00:00"
@@ -277,19 +280,40 @@ def _fetch_ida_soda() -> list[dict[str, Any]]:
     return features
 
 
-def _features_from_archive() -> list[dict[str, Any]]:
-    if not IDA_ARCHIVE_GEOJSON.exists():
-        return []
-    try:
-        payload = json.loads(IDA_ARCHIVE_GEOJSON.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+def _features_from_payload(payload: Any, *, source: str) -> list[dict[str, Any]]:
+    if isinstance(payload, dict):
+        rows = payload.get("features") or payload.get("rows") or []
+    elif isinstance(payload, list):
+        rows = payload
+    else:
+        rows = []
     out: list[dict[str, Any]] = []
-    for row in payload.get("features") or []:
-        feat = _feature_from_row(row, source="nyc_open_data_erm2-nwe9_archive")
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        feat = _feature_from_row(row, source=source)
         if feat:
             out.append(feat)
     return out
+
+
+def _features_from_archive() -> list[dict[str, Any]]:
+    """Observed Ida 311 flood complaints from a local archive. Never synthesizes rows."""
+    candidates = (
+        (IDA_ARCHIVE_GEOJSON, "nyc_open_data_erm2-nwe9_archive"),
+        (IDA_ARCHIVE_JSON, "nyc_open_data_erm2-nwe9_nyc_311_ida_json"),
+    )
+    for path, source in candidates:
+        if not path.exists():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        features = _features_from_payload(payload, source=source)
+        if features:
+            return features
+    return []
 
 
 def _collection(features: list[dict[str, Any]], *, source: str) -> dict[str, Any]:

@@ -1532,6 +1532,13 @@ def _downsample_delta(delta: np.ndarray, max_side: int = 64) -> list[list[float]
 
 
 def create_app() -> FastAPI:
+    from api.dev_mode import ui_dev_enabled
+
+    if ui_dev_enabled():
+        from api.dev_app import create_ui_dev_app
+
+        return create_ui_dev_app()
+
     app = FastAPI(
         title="NYC Flood Decision Desk API",
         version="1.0.0",
@@ -1566,14 +1573,14 @@ def create_app() -> FastAPI:
     def health() -> dict[str, Any]:
         from app.data_bridge import LEGACY_SHA, dem_sha_ok
 
-        gpu = "RTX 4090"
+        gpu = "CPU"
         try:
             import torch
 
             if torch.cuda.is_available():
                 gpu = torch.cuda.get_device_name(0)
         except Exception:
-            pass
+            gpu = "CPU (torch/CUDA not available)"
         routing_backend = "cpu_fallback"
         cuopt_available = False
         try:
