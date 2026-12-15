@@ -1,0 +1,57 @@
+# Exact versions verified in the Alienware .venv (Python 3.14.9, Ubuntu 22.04).
+# Preferred install for collaborators: pip install -e ".[ui,test]"
+# Full science stack: pip install -e ".[ui,test,science,historical,digital-twin,vision]"
+# GPU extras (torch / Earth2Studio / cuopt-cu13) are NOT pinned here — install separately.
+
+# --- UI / API (required for FloodOps React + FastAPI) ---
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
+httpx==0.29.0
+pydantic==2.14.3
+Pillow==13.0.0
+numpy==2.4.6
+requests==2.34.2
+python-multipart==0.0.34
+anyio==4.16.0
+starlette==1.10.0
+click==8.5.1
+
+# --- Tests ---
+pytest==9.2.0
+
+# --- Science optional (pip install -e ".[science,historical]") ---
+pandas==3.0.6
+xarray==2026.9.0
+netCDF4==1.7.2
+scipy==1.18.1
+scikit-learn==1.9.1
+matplotlib==3.11.2
+seaborn==0.13.2
+plotly==7.2.0
+streamlit==1.68.0
+rasterio==1.5.2
+pyproj==3.8.0
+shapely==2.2.0
+geopandas==1.2.0
+folium==0.20.0
+branca==0.8.2
+joblib==1.6.0
+networkx==3.7
+pysheds==0.5
+hydromt==1.4.1
+hydromt-sfincs==2.0.0
+PyYAML==6.0.3
+zarr==3.4.0
+icechunk==2.4.1
+# Alienware .venv had a .dev0 build; nearest published pin:
+yt-dlp==2026.12.6
+opencv-python-headless==5.1.0.95
+h5py==3.16.0
+h5netcdf==1.8.3
+cfgrib==0.9.15.1
+eccodes==2.50.1
+pygrib==2.1.8
+
+# --- Optional product extras ---
+usd-core==26.11
+ultralytics==8.4.230

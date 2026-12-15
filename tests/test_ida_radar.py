@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,9 +14,28 @@ from scipy import ndimage as ndi
 import forecast.stormscope_nowcast as N
 from forecast import ida_radar as I
 
+_REPO = Path(__file__).resolve().parents[1]
+_MRMS_SAMPLE = (
+    _REPO
+    / "data"
+    / "raw"
+    / "rainfall"
+    / "mrms_qpe_01h"
+    / "MRMS_MultiSensor_QPE_01H_Pass1_00.00_20210901-120000.grib2.gz"
+)
+_GOES_MANIFEST = _REPO / "data" / "raw" / "goes16" / "ida_2021_c13" / "manifest.json"
+_ICECHUNK_META = _REPO / "outputs" / "nowcast" / "icechunk_repo" / "ida_2021_meta.json"
+_HAS_MRMS = _MRMS_SAMPLE.is_file()
+_HAS_IDA_RADAR_ARCHIVES = _HAS_MRMS and _GOES_MANIFEST.is_file() and _ICECHUNK_META.is_file()
+
 
 @pytest.fixture(scope="module")
 def sid() -> str:
+    if not _HAS_IDA_RADAR_ARCHIVES:
+        pytest.skip(
+            "optional Ida MRMS/GOES/icechunk archives missing "
+            "(fetch_ida_historical_archives + local nowcast icechunk)"
+        )
     return N.ensure_ida_2021_icechunk()
 
 
@@ -46,6 +66,7 @@ def test_rate_dbz_roundtrip_and_threshold() -> None:
     assert float(I.displayed_rate(np.array([0.05], dtype=np.float32))[0]) == 0.0  # below the 15 dBZ display floor
 
 
+@pytest.mark.skipif(not _HAS_MRMS, reason="optional archived MRMS QPE missing (data/raw/rainfall/mrms_qpe_01h)")
 def test_archived_mrms_is_decoded_and_peaks_at_the_real_ida_hour(axes) -> None:
     lons, lats = axes
     rates = I.load_mrms_canvas_rates(lons, lats)

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from app.dashboard import (
     STORY_PRESETS,
     apply_story_preset,
@@ -79,6 +83,7 @@ def test_map_html_component_is_self_contained() -> None:
 
 
 def test_plotly_panels_build() -> None:
+    pytest.importorskip("plotly")
     scene = load_product_scene()
     d = scene_to_dict(scene)
     fig1 = build_earth2_figure(scene.earth2_forcing, active_hour=12)
@@ -151,6 +156,16 @@ def test_all_story_presets_smoke() -> None:
 
 
 def test_viewport_payload_has_overlay_and_cards() -> None:
+    cog = (
+        Path(__file__).resolve().parents[1]
+        / "outputs"
+        / "sfincs_gpu_ensemble"
+        / "cogs"
+        / "hmax_p90_cog.tif"
+    )
+    alt = cog.with_name("hmax_p90.tif")
+    if not cog.exists() and not alt.exists():
+        pytest.skip("optional SFINCS ensemble COGs missing (outputs/sfincs_gpu_ensemble/cogs)")
     vp = build_pydeck_viewport("P90")
     assert vp["flood_overlay"]["data_uri"].startswith("data:image/png")
     assert any("Exposed" in c["title"] or "Flooded" in c["title"] for c in vp["cards"])

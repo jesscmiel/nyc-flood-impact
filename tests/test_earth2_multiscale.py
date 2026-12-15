@@ -186,6 +186,7 @@ def test_cli_historical_and_predictive(tmp_path: Path) -> None:
 
 
 def test_dashboard_dual_mode_scenes_and_kpis() -> None:
+    pytest.importorskip("plotly")
     assert set(OPERATIONAL_MODES) == {"historical", "predictive"}
     assert "live_nowcast" in PREDICTIVE_PRODUCTS
 
