@@ -172,3 +172,11 @@ logs/
 .cache/
 .ngc/
 earth2studio_cache/
+
+# Local regenerable product blends (override product_assets allowlist)
+/figures/product_assets/mrms_qpe_ida_*_blend.png
+
+# Local validation GeoPackage working copies (do not commit mutations)
+/data/validation/nyc_311_flood_reports.gpkg
+/data/validation/nyc_floodnet_sensors.gpkg
+/data/validation/nyc_fvi_tracts.gpkg
