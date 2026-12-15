@@ -138,8 +138,11 @@ def test_cuopt_failure_is_loud_unless_cpu_is_explicitly_allowed(monkeypatch) -> 
 def test_cuopt_unimportable_is_503_not_silent_cpu(monkeypatch) -> None:
     import optimization.cuopt_routing as C
 
+    # Force the GPU default even when this venv never imported cuOpt (clean checkouts
+    # set DEFAULT_SOLVER_BACKEND=cpu_fallback at import time).
     monkeypatch.setattr(C, "CUOPT_AVAILABLE", False)
     monkeypatch.setattr(C, "CUOPT_IMPORT_ERROR", "ModuleNotFoundError: cupy")
+    monkeypatch.setattr(C, "DEFAULT_SOLVER_BACKEND", "nvidia_cuopt_gpu")
     r = _client().post("/api/routing/optimize", json={"event_id": "ida_2021", "hour": 14, "vehicle_type": "ambulance"})
     assert r.status_code == 503
     body = r.json()
