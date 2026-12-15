@@ -84,6 +84,50 @@ def empirical_point_metrics(sampled: gpd.GeoDataFrame, depth_threshold_m: float 
     }
 
 
+def paired_depth_metrics(observed: Any, modeled: Any) -> dict[str, Any]:
+    """RMSE / MAE / bias / R² over finite (obs, mod) pairs only — never returns NaN strings."""
+    obs = np.asarray(observed, dtype=float).ravel()
+    mod = np.asarray(modeled, dtype=float).ravel()
+    if obs.size == 0 or mod.size == 0 or obs.size != mod.size:
+        return {
+            "n": 0,
+            "rmse_m": None,
+            "mae_m": None,
+            "bias_m": None,
+            "r2": None,
+            "label": "N/A",
+        }
+    mask = np.isfinite(obs) & np.isfinite(mod)
+    n = int(mask.sum())
+    if n < 2:
+        return {
+            "n": n,
+            "rmse_m": None,
+            "mae_m": None,
+            "bias_m": None,
+            "r2": None,
+            "label": "N/A",
+        }
+    o = obs[mask]
+    m = mod[mask]
+    resid = m - o
+    rmse = float(np.sqrt(np.mean(resid**2)))
+    mae = float(np.mean(np.abs(resid)))
+    bias = float(np.mean(resid))
+    denom = float(np.sum((o - np.mean(o)) ** 2))
+    r2 = float(1.0 - np.sum((o - m) ** 2) / denom) if denom > 0 else 0.0
+    if not np.isfinite(r2):
+        r2 = 0.0
+    return {
+        "n": n,
+        "rmse_m": rmse,
+        "mae_m": mae,
+        "bias_m": bias,
+        "r2": r2,
+        "label": f"RMSE {rmse:.2f} m · R² {r2:.2f}",
+    }
+
+
 def classify_blindspots(tracts: gpd.GeoDataFrame, fvi: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     t = tracts.copy()
     f = fvi.copy()

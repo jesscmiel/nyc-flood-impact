@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -229,7 +230,16 @@ def test_archive_never_fabricates_forecasts_or_default_rows(tmp_path) -> None:
     assert arch["manifest"]["n_residuals"] == 1 and arch["metrics"]["bias"] == pytest.approx(-0.3, abs=1e-6)
 
 
-# ── GOES-16 cloud ────────────────────────────────────────────────────────────
+# ── GOES-16 cloud (optional local archives; skip when not fetched) ───────────
+_REPO = Path(__file__).resolve().parents[1]
+_GOES_MANIFEST = _REPO / "data" / "raw" / "goes16" / "ida_2021_c13" / "manifest.json"
+_ICECHUNK_IDA_META = _REPO / "outputs" / "nowcast" / "icechunk_repo" / "ida_2021_meta.json"
+
+
+@pytest.mark.skipif(
+    not _GOES_MANIFEST.is_file(),
+    reason="optional GOES-16 Ida archive missing (run scripts/fetch_ida_historical_archives.py)",
+)
 def test_goes_archive_is_complete_and_cold_over_nyc_at_the_peak() -> None:
     from forecast import goes_archive as G
     from forecast.stormscope_nowcast import CONUS_EAST, CONUS_NORTH, CONUS_SOUTH, CONUS_WEST
@@ -246,12 +256,14 @@ def test_goes_archive_is_complete_and_cold_over_nyc_at_the_peak() -> None:
     assert np.nanmedian(tb[iy - 6 : iy + 6, ix - 6 : ix + 6]) < 235.0  # Ida's deep convective tops over NYC
 
 
+@pytest.mark.skipif(
+    not (_ICECHUNK_IDA_META.is_file() and _GOES_MANIFEST.is_file()),
+    reason="optional icechunk/GOES Ida archives missing (local nowcast + fetch_ida_historical_archives)",
+)
 def test_ida_cloud_layer_is_served_from_the_real_goes_snapshot() -> None:
     from forecast.stormscope_nowcast import IDA_CUBE_VERSION
 
-    meta = json.loads(
-        (__import__("pathlib").Path(__file__).resolve().parents[1] / "outputs/nowcast/icechunk_repo/ida_2021_meta.json").read_text()
-    )
+    meta = json.loads(_ICECHUNK_IDA_META.read_text())
     assert meta["radar_version"] == IDA_CUBE_VERSION and "GOES-16" in meta["cloud_source"] or "goes16" in meta["cloud_source"].lower()
     r = _client().get("/api/historical/ida_2021/conus/goes_ir/85.png", params={"v": "mrms-qpe-v3"})
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"

@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from ingestion.nyc_311 import IDA_ARCHIVE_JSON, _collection, _features_from_payload, load_ida_2021_311
+import pytest
 
+from ingestion.nyc_311 import _collection, _features_from_payload, load_ida_2021_311
+
+# Resolve against the checkout that owns this test file (not an editable-install ROOT).
 ROOT = Path(__file__).resolve().parents[1]
+ARCHIVE = ROOT / "data" / "raw" / "impacts" / "nyc_311_ida.json"
 
 
 def test_tracked_ida_311_json_is_present() -> None:
-    assert IDA_ARCHIVE_JSON.exists()
-    assert IDA_ARCHIVE_JSON == ROOT / "data" / "raw" / "impacts" / "nyc_311_ida.json"
+    assert ARCHIVE.exists()
+    assert ARCHIVE.name == "nyc_311_ida.json"
+    assert ARCHIVE.parent == ROOT / "data" / "raw" / "impacts"
 
 
 def test_tracked_ida_json_filters_observed_flood_complaints() -> None:
-    import json
-
-    payload = json.loads(IDA_ARCHIVE_JSON.read_text(encoding="utf-8"))
+    payload = json.loads(ARCHIVE.read_text(encoding="utf-8"))
     features = _features_from_payload(payload, source="nyc_open_data_erm2-nwe9_nyc_311_ida_json")
     collection = _collection(features, source="nyc_open_data_erm2-nwe9_nyc_311_ida_json")
     boroughs = {str(b).upper() for b in collection["boroughs"]}
@@ -27,7 +31,12 @@ def test_tracked_ida_json_filters_observed_flood_complaints() -> None:
     assert "fixture" not in collection["source"]
 
 
-def test_offline_ida_311_covers_five_boroughs_from_tracked_archive() -> None:
+def test_offline_ida_311_covers_five_boroughs_from_tracked_archive(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Point the loader at this checkout's archive even if an editable install resolves elsewhere.
+    import ingestion.nyc_311 as nyc_311
+
+    monkeypatch.setattr(nyc_311, "IDA_ARCHIVE_JSON", ARCHIVE)
+    monkeypatch.setattr(nyc_311, "REPO_ROOT", ROOT)
     reports = load_ida_2021_311(allow_network=False)
     boroughs = {str((f.get("properties") or {}).get("borough") or "").upper() for f in reports["features"]}
     assert {"MANHATTAN", "BROOKLYN", "QUEENS", "BRONX", "STATEN ISLAND"} <= boroughs
