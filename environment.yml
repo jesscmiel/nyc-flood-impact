@@ -1,0 +1,23 @@
+# Optional conda/mamba env for geospatial + system libs (GDAL/PROJ/GEOS via rasterio wheels
+# also work under plain venv). Prefer: mamba env create -f environment.yml
+name: nyc-flood-impact
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  # System geospatial stack (helps pygrib/cfgrib/rasterio builds on Linux)
+  - gdal>=3.8
+  - proj>=9.3
+  - geos>=3.12
+  - libspatialindex
+  - eccodes
+  - nodejs=20
+  - pip:
+      - -e ".[ui,test]"
+# After activate:
+#   pip install -e ".[science,historical]"   # full FastAPI science stack
+# GPU (separate, machine-specific):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+#   pip install -e /path/to/earth2studio
+#   pip install --extra-index-url=https://pypi.nvidia.com cuopt-cu13

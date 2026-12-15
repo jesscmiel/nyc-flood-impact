@@ -1,10 +1,21 @@
 # Python
 .venv/
+.venv-*/
 __pycache__/
 *.pyc
 *.pyo
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg
+
+# Cursor / editor local (never commit)
+.cursor/
+.vscode/
+.idea/
 
 # Large / regenerable local caches
 /data/raw/
@@ -52,10 +63,11 @@ __pycache__/
 !/outputs/stormcast_corrdiff_attempt.json
 !/outputs/full_validation_report.json
 
-# Editor
-.vscode/
+# Editor / OS
 .DS_Store
+Thumbs.db
 *.swp
+*~
 .env
 .env.*
 !.env.example
@@ -96,6 +108,8 @@ frontend/.env.*
 !/outputs/sfincs_queens_docker_log.json
 !/outputs/sfincs_queens_ida/
 !/outputs/sfincs_queens_ida/**
+# Regenerable SFINCS forcing NetCDF (~49 MB) — rebuild via scripts/build_and_run_sfincs_queens.py
+/outputs/sfincs_queens_ida/forcing/mrms_spatial_precip_mmhr.nc
 !/data/raw/terrain/dem_usgs_citywide.tif
 !/data/raw/terrain/dem_citywide_fetch.json
 !/data/raw/terrain/dem_usgs_metro_work30m.tif
@@ -151,6 +165,47 @@ data/source/
 # Frontend
 frontend/node_modules/
 frontend/dist/
+
+# Heavy raw dumps that are not part of the tracked allowlist (local only)
+/data/raw/goes16/
+/data/raw/lion/
+/data/raw/stormwater/
+/data/raw/rainfall/mrms_live_stub/
+/data/raw/landcover/ne_10m_ocean.zip
+/data/raw/landcover/land_mask_citywide.geojson
+/data/raw/floodnet/floodnet_flooding_events.csv
+/data/raw/floodnet/floodnet_sensor_metadata.csv
+/data/processed/floodnet/floodnet_later_events.geojson
+
+# Regenerable / local-only runtime outputs (do not force-track)
+/outputs/alienware_gpu/
+/outputs/api_artifacts/
+/outputs/archive/
+/outputs/benchmarks/
+/outputs/cache/
+/outputs/cpu_baseline/
+/outputs/forcing/
+/outputs/impact/
+/outputs/interventions/
+/outputs/nowcast/
+/outputs/openusd/
+/outputs/playwright_verify/
+/outputs/portable_stage/
+/outputs/sfincs_metro_ida/
+/outputs/*.tar.gz
+/outputs/nyc_flood_portable_bundle.tar.gz
+/outputs/nyc_flood_portable_bundle_manifest.json
+/outputs/bundle_manifest.json
+/outputs/corridor_impassability.json
+/outputs/decision_desk_assets_henri.json
+/outputs/denser_drain_inventory_meta.json
+/outputs/ida_henri_compare_strip.json
+/outputs/live_mrms_status.json
+/outputs/second_storm_henri_meta.json
+/outputs/sfincs_metro_nested_run.log
+/outputs/sfincs_nest_exchange.json
+/outputs/validation/fvi_blindspot_tracts.gpkg
+/outputs/validation/nyc_empirical_benchmark.json
 
 # Local experiments / untracked product trees (never part of the FloodOps handoff)
 /product_v*/
