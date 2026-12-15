@@ -1,0 +1,30 @@
+{
+  "domain_crs": "EPSG:2263",
+  "bbox_wgs84": [
+    -74.025,
+    40.665,
+    -73.97,
+    40.735
+  ],
+  "layers": {
+    "fvi": {
+      "path": "data/validation/nyc_fvi_tracts.gpkg",
+      "layer": "fvi_tracts",
+      "n_features": 40,
+      "crs": "EPSG:2263"
+    },
+    "flood311": {
+      "path": "data/validation/nyc_311_flood_reports.gpkg",
+      "layer": "flood_reports_311",
+      "n_features": 80,
+      "crs": "EPSG:2263"
+    },
+    "floodnet": {
+      "path": "data/validation/nyc_floodnet_sensors.gpkg",
+      "layer": "floodnet_sensors",
+      "n_features": 5,
+      "crs": "EPSG:2263"
+    },
+    "offline": true
+  }
+}

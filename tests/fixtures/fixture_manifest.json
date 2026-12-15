@@ -1,0 +1,25 @@
+{
+  "sfincs_version": "2.5.0",
+  "conventions": "CF-1.8 UGRID-1.0",
+  "crs": "EPSG:32618",
+  "domain": "synthetic Jamaica Bay / South Queens",
+  "n_faces": 148,
+  "n_nodes": 183,
+  "levels": {
+    "0": 44,
+    "1": 72,
+    "2": 32
+  },
+  "dem": {
+    "width": 160,
+    "height": 160,
+    "res": 10.0,
+    "crs": "EPSG:32618"
+  },
+  "cpu_map": "tests/fixtures/cpu_baseline/sfincs_map.nc",
+  "gpu_map": "tests/fixtures/gpu_candidate/sfincs_map.nc",
+  "dem_path": "tests/fixtures/subgrid_dem.tif",
+  "huvmin": 0.05,
+  "wet_faces_cpu": 77,
+  "wet_faces_gpu": 79
+}

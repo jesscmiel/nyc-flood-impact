@@ -22,9 +22,16 @@ __pycache__/
 !/figures/ida_v0_assets/
 !/figures/ida_v0_assets/**
 !/figures/product_map.html
+!/figures/product_street_view_3d.js
+!/figures/product_desk_ux.js
+!/figures/command_center.html
+!/figures/desk/
+!/figures/desk/**
 !/figures/PRODUCT_README.md
 !/figures/product_assets/
 !/figures/product_assets/**
+!/figures/vendor/
+!/figures/vendor/**
 !/figures/product-ui.png
 !/figures/validation-panel.png
 !/figures/hydrology-context.png
@@ -49,10 +56,26 @@ __pycache__/
 .vscode/
 .DS_Store
 *.swp
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Local model weights / camera caches (never commit)
+*.pt
+*.onnx
+*.safetensors
 
 !/data/forecasts/nyc_precip_ida_citywide.nc
 !/data/raw/infrastructure/
 !/data/raw/infrastructure/osm_drains_south_queens.geojson
+# Metro drain inventory regenerable via scripts/fetch_osm_drains_metro.py (~40 MB GeoJSON)
+/data/raw/infrastructure/osm_drains_metro.geojson
+/data/raw/infrastructure/nycdep_catch_basins_metro.csv
+!/data/raw/infrastructure/osm_drains_metro_fetch_meta.json
+!/data/raw/infrastructure/nycdep_catch_basins_metro.json
 !/data/raw/landcover/nlcd_2021_impervious_citywide.tif
 !/data/processed/
 !/data/processed/drainage_demo/
@@ -75,6 +98,77 @@ __pycache__/
 !/outputs/sfincs_queens_ida/**
 !/data/raw/terrain/dem_usgs_citywide.tif
 !/data/raw/terrain/dem_citywide_fetch.json
+!/data/raw/terrain/dem_usgs_metro_work30m.tif
+!/data/raw/terrain/dem_metro_fetch.json
+!/data/raw/terrain/dem_metro_work30m.json
+# dem_usgs_metro.tif (~138 MB ≤10 m mosaic) stays local — regenerate via scripts/fetch_metro_dem.py
+# Official NYC 1-ft integer DEM archive (~3.3 GB) + full extract — local cache only (V8-B2)
+/data/raw/terrain/nyc_1ft_dem/
+!/data/processed/mrms_qpe_metro/
+!/data/processed/mrms_qpe_metro/**
+# Native hourly + cum metro GeoTIFFs are ~1 GB regenerable — keep meta + storm_total + legacy 6h only.
+/data/processed/mrms_qpe_metro/mrms_qpe_metro_1h_lead_*.tif
+/data/processed/mrms_qpe_metro/mrms_qpe_metro_cum_lead_*.tif
+# Henri second-storm MRMS + depth rasters regenerable via scripts/build_second_storm_desk.py
+/data/processed/mrms_qpe_metro_henri/
+/data/processed/inundation/depth_metro_mrms_henri_*.tif
+/data/processed/inundation/depth_metro_mrms_qpe_henri_*.tif
+!/data/processed/land_mask_metro.tif
 !/data/processed/susceptibility_factors/
 !/data/processed/susceptibility_factors/**
+!/outputs/science_audit_recompute.json
+!/outputs/floodnet_validation.json
+!/outputs/hand_nest_10m_comparison.json
+!/outputs/sfincs_hand_overlap.json
+!/outputs/live_mrms_stub_meta.json
+!/outputs/osm_drains_metro_fetch_meta.json
+!/outputs/drainage_capacity_meta.json
+!/data/processed/floodnet/
+!/data/processed/floodnet/**
+!/data/processed/drainage_capacity/
+!/data/processed/drainage_capacity/**
+# 10 m nest rasters regenerable via scripts/build_hand_nest_10m.py — keep comparison JSON
+/data/processed/inundation/dem_south_queens_10m.tif
+/data/processed/inundation/depth_hand_nest_10m_south_queens_ida_m.tif
+/data/processed/inundation/hand_south_queens_10m.tif
+!/data/processed/inundation/hand_nest_10m_comparison.json
+!/data/processed/inundation/sfincs_hand_overlap.json
+# Full NYC Open Data FloodNet dumps stay local; Ida extract is under processed/.
+!/data/raw/floodnet/
+!/data/raw/floodnet/README.md
 !/data/forecasts/nyc_precip_ida_ens2_citywide.nc
+
+# STRATA aux / spike outputs (HF weights + generated SCRIP; local only)
+data/raw/strata_v1/
+outputs/strata_sfincs_spike/
+
+# Local agent quarantine (empty layers / scratch)
+.local_quarantine/
+
+# Staged USGS terrain (Block A/B local only — never commit raw tiles)
+data/source/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Local experiments / untracked product trees (never part of the FloodOps handoff)
+/product_v*/
+/product_reconciliation/
+/earth2_integration/
+/adaptive_intervention_studio/
+/master_audit/
+/docs/project_direction/
+error_log.txt
+product_v3_v2_regression_tmp.txt
+logs/
+
+# Phase 2–3 local regenerable outputs
+/data/processed/earth2_forcing/
+/outputs/sfincs_quadtree_v25/
+/outputs/sfincs_gpu_ensemble/
+
+# Earth2Studio / NGC weight caches (never commit model packages)
+.cache/
+.ngc/
+earth2studio_cache/

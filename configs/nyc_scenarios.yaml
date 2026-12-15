@@ -1,0 +1,263 @@
+# Compound flood scenario matrix for nyc-flood-impact / SFINCS susceptibility.
+# Swap Alienware paths under `data_hooks` once the remote GPU workstation is online.
+
+schema_version: "1.1"
+# Synthetic SFINCS fixtures remain in UTM 18N; staged NYC Open Data layers use domain_crs.
+crs: "EPSG:32618"
+domain_crs: "EPSG:2263"
+study_area: "South Queens / Jamaica Bay (synthetic) + Lower Manhattan/Gowanus/Red Hook (NYC Open Data)"
+
+depth_tiers_m:
+  nuisance: [0.0, 0.15]
+  disruptive: [0.15, 0.5]
+  severe: [0.5, null]
+
+# Duration above threshold used for disruption scoring (hours). Synthetic
+# fixtures lack a time axis; duration is estimated from hmax / recession rate.
+duration:
+  recession_rate_m_per_h: 0.05
+  threshold_m: 0.15
+
+social_vulnerability:
+  # Prefer normalized alias `svi`; real NYC layers also carry `RPL_THEMES` (0–1).
+  index_field: "svi"
+  weight: 0.35
+
+exposure_weights:
+  buildings: 0.30
+  critical_infrastructure: 0.25
+  transit_entrances: 0.20
+  social_vulnerability: 0.25
+
+# Default failure threshold for cascading infrastructure outages (meters).
+cascading:
+  failure_threshold_m: 0.50
+
+scenarios:
+  # --- Legacy named scenarios (kept for pipeline / e2e compatibility) ---
+  - id: ida_tidesurge_rp10_pluvial
+    label: "Ida-like + 10-yr surge + pluvial burst"
+    annual_exceedance_prob: 0.10
+    tidal_surge:
+      return_period_yr: 10
+      peak_water_level_m: 1.8
+    pluvial:
+      burst_mm: 75
+      duration_h: 6
+      hyetograph: "chicago_q50"
+    sea_level_rise:
+      baseline: "NYC_2020s"
+      rise_m: 0.15
+    infiltration:
+      method: "spatial_curve_number"
+      default_cn: 85
+      spatial_layer: null  # TODO: plug NYC soils / landcover GPKG
+    sfincs_map: "tests/fixtures/cpu_baseline/sfincs_map.nc"
+
+  - id: ida_tidesurge_rp100_slr2050
+    label: "Ida-like + 100-yr surge + SLR 2050"
+    annual_exceedance_prob: 0.01
+    tidal_surge:
+      return_period_yr: 100
+      peak_water_level_m: 2.6
+    pluvial:
+      burst_mm: 100
+      duration_h: 6
+      hyetograph: "chicago_q50"
+    sea_level_rise:
+      baseline: "NYC_2050s_mid"
+      rise_m: 0.40
+    infiltration:
+      method: "spatial_curve_number"
+      default_cn: 88
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/gpu_candidate/sfincs_map.nc"
+
+  - id: nuisance_pluvial_only
+    label: "Nuisance pluvial (no surge)"
+    annual_exceedance_prob: 0.50
+    tidal_surge:
+      return_period_yr: 1
+      peak_water_level_m: 0.3
+    pluvial:
+      burst_mm: 40
+      duration_h: 3
+      hyetograph: "uniform"
+    sea_level_rise:
+      baseline: "NYC_2020s"
+      rise_m: 0.0
+    infiltration:
+      method: "constant"
+      default_cn: 80
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/cpu_baseline/sfincs_map.nc"
+
+  # --- Canonical S01–S07 matrix (dashboard + EAD) ---
+  - id: S01_nuisance_pluvial
+    label: "S01 Nuisance pluvial (high frequency)"
+    annual_exceedance_prob: 0.50
+    tidal_surge:
+      return_period_yr: 2
+      peak_water_level_m: 0.3
+    pluvial:
+      burst_mm: 40
+      duration_h: 3
+      hyetograph: "uniform"
+    sea_level_rise:
+      baseline: "NYC_2020s"
+      rise_m: 0.0
+    infiltration:
+      method: "constant"
+      default_cn: 80
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/cpu_baseline/sfincs_map.nc"
+
+  - id: S02_ida_rp10_pluvial
+    label: "S02 Ida-like + 10-yr surge + pluvial"
+    annual_exceedance_prob: 0.10
+    tidal_surge:
+      return_period_yr: 10
+      peak_water_level_m: 1.8
+    pluvial:
+      burst_mm: 75
+      duration_h: 6
+      hyetograph: "chicago_q50"
+    sea_level_rise:
+      baseline: "NYC_2020s"
+      rise_m: 0.15
+    infiltration:
+      method: "spatial_curve_number"
+      default_cn: 85
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/cpu_baseline/sfincs_map.nc"
+
+  - id: S03_moderate_surge_pluvial
+    label: "S03 Moderate surge + pluvial (25-yr)"
+    annual_exceedance_prob: 0.04
+    tidal_surge:
+      return_period_yr: 25
+      peak_water_level_m: 2.0
+    pluvial:
+      burst_mm: 80
+      duration_h: 6
+      hyetograph: "chicago_q50"
+    sea_level_rise:
+      baseline: "NYC_2020s"
+      rise_m: 0.20
+    infiltration:
+      method: "spatial_curve_number"
+      default_cn: 86
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/cpu_baseline/sfincs_map.nc"
+
+  - id: S04_ida_rp100_slr2050
+    label: "S04 Ida-like + 100-yr surge + SLR 2050"
+    annual_exceedance_prob: 0.01
+    tidal_surge:
+      return_period_yr: 100
+      peak_water_level_m: 2.6
+    pluvial:
+      burst_mm: 100
+      duration_h: 6
+      hyetograph: "chicago_q50"
+    sea_level_rise:
+      baseline: "NYC_2050s_mid"
+      rise_m: 0.40
+    infiltration:
+      method: "spatial_curve_number"
+      default_cn: 88
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/gpu_candidate/sfincs_map.nc"
+
+  - id: S05_extreme_compound
+    label: "S05 Extreme compound (500-yr + SLR 2080)"
+    annual_exceedance_prob: 0.002
+    tidal_surge:
+      return_period_yr: 500
+      peak_water_level_m: 3.2
+    pluvial:
+      burst_mm: 150
+      duration_h: 6
+      hyetograph: "cloudburst_front_loaded"
+    sea_level_rise:
+      baseline: "NYC_2080s_high"
+      rise_m: 0.75
+    infiltration:
+      method: "spatial_curve_number"
+      default_cn: 90
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/gpu_candidate/sfincs_map.nc"
+
+  - id: S06_cloudburst_with_dep_gi
+    label: "Cloudburst with DEP Green Infrastructure counterfactual"
+    annual_exceedance_prob: 0.05
+    tidal_surge:
+      return_period_yr: 5
+      peak_water_level_m: 0.7
+    pluvial:
+      burst_mm: 120
+      duration_h: 3
+      hyetograph: "cloudburst_front_loaded"
+    sea_level_rise:
+      baseline: "NYC_2050s_mid"
+      rise_m: 0.25
+    infiltration:
+      method: "cn_netcdf"
+      amc: "AMC_II"
+      cn_netcdf: "data/static/nyc_infiltration_gi_cn.nc"
+      default_cn: 82
+      spatial_layer: "data/static/nyc_dep_green_infrastructure.gpkg"
+    sfincs_map: "tests/fixtures/cpu_baseline/sfincs_map.nc"
+
+  - id: S07_cloudburst_no_gi_baseline
+    label: "Cloudburst without GI (baseline infiltration)"
+    annual_exceedance_prob: 0.05
+    tidal_surge:
+      return_period_yr: 5
+      peak_water_level_m: 0.7
+    pluvial:
+      burst_mm: 120
+      duration_h: 3
+      hyetograph: "cloudburst_front_loaded"
+    sea_level_rise:
+      baseline: "NYC_2050s_mid"
+      rise_m: 0.25
+    infiltration:
+      method: "cn_netcdf"
+      amc: "AMC_II"
+      cn_netcdf: "data/static/nyc_infiltration_baseline_cn.nc"
+      default_cn: 82
+      spatial_layer: null
+    sfincs_map: "tests/fixtures/cpu_baseline/sfincs_map.nc"
+
+data_hooks:
+  # TODO: replace with Alienware absolute paths when the workstation is online
+  alienware_sfincs_maps:
+    cpu_reference: "/home/jesscmiel/projects/nyc-flood-impact/outputs/strata_sfincs_spike/sfincs_model/sfincs_map.nc"
+    gpu_candidate: "/home/jesscmiel/projects/nyc-flood-impact/outputs/sfincs_metro_ida/sfincs_map.nc"
+    gpu_candidate_dem: "/home/jesscmiel/projects/nyc-flood-impact/outputs/sfincs_metro_ida/gis/dep.tif"
+  nyc_open_data:
+    # Staged by: python scripts/fetch_nyc_exposure.py --quick|--full
+    buildings: "data/exposure/nyc_building_footprints.gpkg"
+    critical_infrastructure: "data/exposure/nyc_critical_facilities.gpkg"
+    subway_entrances: "data/exposure/mta_subway_entrances.gpkg"
+    census_svi: "data/exposure/nyc_census_tracts_svi.gpkg"
+  # Synthetic fallback used when NYC Open Data GeoPackages are absent.
+  local_fixtures:
+    dem: "tests/fixtures/subgrid_dem.tif"
+    buildings: "tests/fixtures/vectors/buildings.geojson"
+    critical_infrastructure: "tests/fixtures/vectors/critical_infrastructure.geojson"
+    transit_entrances: "tests/fixtures/vectors/transit_entrances.geojson"
+    census_tracts: "tests/fixtures/vectors/census_tracts.geojson"
+  validation_data:
+    fvi_tracts: "data/validation/nyc_fvi_tracts.gpkg"
+    flood_reports_311: "data/validation/nyc_311_flood_reports.gpkg"
+    floodnet_sensors: "data/validation/nyc_floodnet_sensors.gpkg"
+  static_data:
+    dep_green_infrastructure: "data/static/nyc_dep_green_infrastructure.gpkg"
+    infiltration_baseline_cn: "data/static/nyc_infiltration_baseline_cn.nc"
+    infiltration_gi_cn: "data/static/nyc_infiltration_gi_cn.nc"
+export_targets:
+  remove_disconnected_flooding: true
+  min_connected_area_m2: 500.0
+  downscale_mode: "zsmax_minus_dem"

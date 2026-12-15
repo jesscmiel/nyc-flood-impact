@@ -10,8 +10,23 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 authors = [{ name = "Jessica Cmiel" }]
+# Core API used by UI development (no CUDA, rasterio, or hydromt required).
 dependencies = [
   "numpy>=1.26",
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.27",
+  "httpx>=0.27",
+  "pydantic>=2.0",
+  "Pillow>=10.0",
+  "requests>=2.31",
+  "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+# Lightweight extra for collaborators who only need the UI-dev API.
+ui = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "httpx>=0.27", "pydantic>=2.0", "Pillow>=10.0", "numpy>=1.26", "python-multipart>=0.0.9"]
+# Historical / full-integration science stack used by FastAPI scene loading.
+science = [
   "pandas>=2.0",
   "xarray>=2024.1",
   "netCDF4>=1.6",
@@ -23,24 +38,61 @@ dependencies = [
   "pyproj>=3.5",
   "shapely>=2.0",
   "geopandas>=0.14",
-  "requests>=2.31",
   "folium>=0.14",
   "joblib>=1.3",
-  "Pillow>=10.0",
+  "networkx>=3.2",
   "pysheds>=0.4",
   "hydromt-sfincs>=1.2",
+  "PyYAML>=6.0",
+  "zarr>=3.1",
+  "icechunk>=2.0",
+  "yt-dlp>=2024.8",
+  "opencv-python-headless>=4.8",
 ]
-
-[project.optional-dependencies]
-# Earth2Studio is a dependency/framework — install separately (see README).
-# Forecast script needs a working earth2studio + GPU torch environment.
+# Ida MRMS GRIB decode + GOES NetCDF read for Historical radar/cloud cubes.
+historical = ["pygrib>=2.1", "h5netcdf>=1.3", "cfgrib>=0.9", "eccodes>=1.6"]
+# Earth2Studio / CUDA torch are installed separately (see docs/COLLABORATOR.md).
 earth2 = []
+gpu = []
+nvidia = ["ultralytics>=8.3"]
 swmm = ["pyswmm>=2.1"]
 inundation = ["pysheds>=0.4"]
-test = ["pytest>=8"]
+hydro-gpu = ["rio-cogeo>=5.0"]
+digital-twin = ["usd-core>=24.0"]
+vision = ["yt-dlp>=2024.8", "opencv-python-headless>=4.8", "ultralytics>=8.3"]
+test = ["pytest>=8", "httpx>=0.27"]
+# Convenience extra matching the previous default install (science + tests).
+full = [
+  "pytest>=8",
+  "pandas>=2.0",
+  "xarray>=2024.1",
+  "netCDF4>=1.6",
+  "scipy>=1.11",
+  "scikit-learn>=1.4",
+  "matplotlib>=3.8",
+  "seaborn>=0.13",
+  "rasterio>=1.3",
+  "pyproj>=3.5",
+  "shapely>=2.0",
+  "geopandas>=0.14",
+  "folium>=0.14",
+  "joblib>=1.3",
+  "networkx>=3.2",
+  "pysheds>=0.4",
+  "hydromt-sfincs>=1.2",
+  "PyYAML>=6.0",
+  "zarr>=3.1",
+  "icechunk>=2.0",
+  "yt-dlp>=2024.8",
+  "opencv-python-headless>=4.8",
+  "pygrib>=2.1",
+  "h5netcdf>=1.3",
+  "cfgrib>=0.9",
+  "eccodes>=1.6",
+]
 
 [project.urls]
-Repository = "https://github.com/jess-cmiel/nyc-flood-impact"
+Repository = "https://github.com/jesscmiel/nyc-flood-impact"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

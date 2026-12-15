@@ -1,0 +1,15 @@
+{
+"type": "FeatureCollection",
+"name": "transit_entrances",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::32618" } },
+"features": [
+{ "type": "Feature", "properties": { "entrance_id": "S00", "station": "Synthetic Jamaica Bay", "line": "E" }, "geometry": { "type": "Point", "coordinates": [ 590482.568480006651953, 4495293.004197449423373 ] } },
+{ "type": "Feature", "properties": { "entrance_id": "S01", "station": "Synthetic Jamaica Bay", "line": "E" }, "geometry": { "type": "Point", "coordinates": [ 590567.633528139558621, 4495252.597956257872283 ] } },
+{ "type": "Feature", "properties": { "entrance_id": "S02", "station": "Synthetic Jamaica Bay", "line": "C" }, "geometry": { "type": "Point", "coordinates": [ 590661.444801695179194, 4495329.733050063252449 ] } },
+{ "type": "Feature", "properties": { "entrance_id": "S03", "station": "Synthetic Jamaica Bay", "line": "E" }, "geometry": { "type": "Point", "coordinates": [ 590725.029660701402463, 4495239.48323405906558 ] } },
+{ "type": "Feature", "properties": { "entrance_id": "S04", "station": "Synthetic Jamaica Bay", "line": "A" }, "geometry": { "type": "Point", "coordinates": [ 590831.981478855479509, 4495313.123459683731198 ] } },
+{ "type": "Feature", "properties": { "entrance_id": "S05", "station": "Synthetic Jamaica Bay", "line": "E" }, "geometry": { "type": "Point", "coordinates": [ 590919.870846601203084, 4495360.268793390132487 ] } },
+{ "type": "Feature", "properties": { "entrance_id": "S06", "station": "Synthetic Jamaica Bay", "line": "C" }, "geometry": { "type": "Point", "coordinates": [ 590993.721002673613839, 4495334.338529448956251 ] } },
+{ "type": "Feature", "properties": { "entrance_id": "S07", "station": "Synthetic Jamaica Bay", "line": "C" }, "geometry": { "type": "Point", "coordinates": [ 591065.649164424394257, 4495239.511302791535854 ] } }
+]
+}

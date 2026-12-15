@@ -1,0 +1,12 @@
+{
+"type": "FeatureCollection",
+"name": "critical_infrastructure",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::32618" } },
+"features": [
+{ "type": "Feature", "properties": { "facility_id": "C001", "type": "hospital" }, "geometry": { "type": "Point", "coordinates": [ 590400.0, 4495900.0 ] } },
+{ "type": "Feature", "properties": { "facility_id": "C002", "type": "fire_station" }, "geometry": { "type": "Point", "coordinates": [ 591100.0, 4495700.0 ] } },
+{ "type": "Feature", "properties": { "facility_id": "C003", "type": "police" }, "geometry": { "type": "Point", "coordinates": [ 590700.0, 4496200.0 ] } },
+{ "type": "Feature", "properties": { "facility_id": "C004", "type": "shelter" }, "geometry": { "type": "Point", "coordinates": [ 591300.0, 4495400.0 ] } },
+{ "type": "Feature", "properties": { "facility_id": "C005", "type": "wastewater" }, "geometry": { "type": "Point", "coordinates": [ 590900.0, 4495200.0 ] } }
+]
+}

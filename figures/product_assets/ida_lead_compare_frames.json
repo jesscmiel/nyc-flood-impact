@@ -1,0 +1,83 @@
+{
+  "product": "ida_lead_time_compare",
+  "inspired_by": "First Street\u2013style drag-to-compare interaction pattern (not their data, scores, or brand)",
+  "honesty": "Research HAND cumulative depth frames \u00b7 NOT First Street \u00b7 NOT NWS \u00b7 NOT FEMA \u00b7 NOT decision-grade \u00b7 cm-scale screening, not street-truth",
+  "event": "ida-2021",
+  "engine": "pysheds HAND / bathtub \u00b7 primary Decision Desk depth",
+  "depth_path_id": "mrms_qpe_ida",
+  "bands_cm": [
+    3,
+    8,
+    15
+  ],
+  "risk_ramp": {
+    "label": "Research depth severity (HAND cm)",
+    "units": "cm",
+    "stops": [
+      {
+        "cm": 0,
+        "label": "<3",
+        "color": "#f7fbff",
+        "band": "dry"
+      },
+      {
+        "cm": 3,
+        "label": "\u22653 cm",
+        "color": "#9ecae1",
+        "band": "ponding"
+      },
+      {
+        "cm": 8,
+        "label": "\u22658 cm",
+        "color": "#4292c6",
+        "band": "deep_ponding"
+      },
+      {
+        "cm": 15,
+        "label": "\u226515 cm",
+        "color": "#08306b",
+        "band": "hazard"
+      }
+    ],
+    "gradient_css": "linear-gradient(90deg,#f7fbff 0%,#9ecae1 22%,#4292c6 55%,#08519c 78%,#08306b 100%)"
+  },
+  "default_left_lead_h": 6,
+  "default_right_lead_h": 18,
+  "sync_scrub_to": "right_lead",
+  "depth_asset_rule": "L/R must use the same HAND cumulative depth PNGs as the Decision Desk depth timeline (depthCumFrames), snapped to available lead hours",
+  "presets": [
+    {
+      "id": "buildup_peak",
+      "label": "+6h \u2192 +18h",
+      "left_lead_h": 6,
+      "right_lead_h": 18,
+      "note": "Early buildup vs near-peak cumulative HAND"
+    },
+    {
+      "id": "early_late",
+      "label": "+3h \u2192 +24h",
+      "left_lead_h": 3,
+      "right_lead_h": 24,
+      "note": "Sparse wet vs storm-total era"
+    },
+    {
+      "id": "peak_recession",
+      "label": "+18h \u2192 +30h",
+      "left_lead_h": 18,
+      "right_lead_h": 30,
+      "note": "Peak pool vs post-peak recession (proxy drainage)"
+    }
+  ],
+  "bounds": [
+    [
+      40.4,
+      -74.45
+    ],
+    [
+      41.05,
+      -73.5
+    ]
+  ],
+  "georef": "metro_data_domain_shared_with_precip_depth",
+  "note_georef": "Compare L/R imageOverlays must use the same Leaflet bounds as precip/depth (layer_bounds metro)."
+}

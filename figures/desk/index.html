@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NYC Flood Susceptibility Decision Desk</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,600;0,9..40,700;1,9..40,400&family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap"
+      rel="stylesheet"
+    />
+    <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+    <script type="module" crossorigin src="./assets/index-B-rNGemA.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CVo2tVsK.css">
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">NYC</span>
+          <div>
+            <p class="brand-name">Flood Susceptibility Decision Desk</p>
+            <p class="brand-sub">Earth-2 ensemble screening · SFINCS depth</p>
+          </div>
+        </div>
+        <div class="badge" role="status">Research Screening — Not Official NWS Guidance</div>
+      </header>
+
+      <main class="stage">
+        <section class="hud" aria-label="Primary operator flow">
+          <div class="step" data-step="1">
+            <h2>1 · Scenario</h2>
+            <div class="seg" role="group" aria-label="Scenario selector">
+              <button type="button" class="seg-btn active" data-scenario="earth2-live">
+                Earth-2 Live / Nowcast Ensemble
+              </button>
+              <button type="button" class="seg-btn" data-scenario="historical-ida">
+                Historical Ida Benchmark
+              </button>
+            </div>
+          </div>
+
+          <div class="step" data-step="2">
+            <h2>2 · Inundation</h2>
+            <div class="seg" role="group" aria-label="Confidence percentile">
+              <button type="button" class="seg-btn" data-pct="10">P10</button>
+              <button type="button" class="seg-btn active" data-pct="50">P50</button>
+              <button type="button" class="seg-btn" data-pct="90">P90</button>
+            </div>
+            <p class="hint">COG depth shader + ensemble confidence toggle</p>
+          </div>
+
+          <div class="step assets-step" data-step="3">
+            <h2>3 · Exposed Critical Assets</h2>
+            <div class="table-wrap">
+              <table id="assets-table">
+                <thead>
+                  <tr>
+                    <th>Asset</th>
+                    <th>Max depth</th>
+                    <th>Exceedance</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <div id="map" class="map" role="application" aria-label="Inundation map"></div>
+      </main>
+
+      <aside class="drawer" id="diagnostics-drawer">
+        <button type="button" class="drawer-toggle" id="drawer-toggle" aria-expanded="false">
+          Layers &amp; Diagnostics
+        </button>
+        <div class="drawer-body" hidden>
+          <label><input type="checkbox" data-layer="fn311" /> 311 flood overlays</label>
+          <label><input type="checkbox" data-layer="xray" /> Subsurface / x-ray mode</label>
+          <label><input type="checkbox" data-layer="delta" /> HAND vs SFINCS delta</label>
+          <label>
+            Timestep limiter
+            <input type="range" min="0" max="36" value="12" data-layer="timestep" />
+          </label>
+          <p class="drawer-note">Experimental toggles stay out of the primary HUD.</p>
+        </div>
+      </aside>
+    </div>
+  </body>
+</html>

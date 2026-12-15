@@ -1,0 +1,2439 @@
+{
+ "event": "ida_2021",
+ "generated_utc": "2026-12-10T20:40:49+00:00",
+ "thresholds_m": {
+  "compromised": 0.15,
+  "impassable": 0.3
+ },
+ "decision_hours": [
+  3,
+  6,
+  9,
+  12,
+  14
+ ],
+ "forecast_horizon_h": 12,
+ "provenance": {
+  "forcing": "Ida hindcast driven by OBSERVED MRMS QPE: lead times assume a perfect rain forecast, not forecast skill.",
+  "ensemble": "P10/P50/P90 = fixed multipliers (0.72/1.0/1.38) on one SFINCS peak field - not independent model runs.",
+  "bias_offset": "+0.566 m is the model-minus-FloodNet bias on Ida's own 5 sensors: in-sample, NOT zero-shot, NOT a prior-storm offset. A leave-one-sensor-out value is reported beside it.",
+  "truth_311": "4818 NYC 311 sewer/street-flooding reports (Sept 1-2 2021): reporting proxy, population-biased and lagging.",
+  "truth_highways": "BQE, Major Deegan, FDR, Belt Pkwy closures were supplied by the team; no machine-readable source in repo.",
+  "truth_hospitals": "none: hospital access is model-only and unscored.",
+  "truth_subway": "no per-station breach record in repo; 311 within 250 m is the proxy."
+ },
+ "variants": {
+  "P50_raw": {
+   "quantile": "P50",
+   "offset_m": 0.0,
+   "zero_shot": true,
+   "min1_report": {
+    "n_assets": 329,
+    "n_impacted_311": 193,
+    "prevalence": 0.5866,
+    "rank_auc_peak_depth": 0.4551,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 24,
+      "rank_auc_peak_depth": 0.7333
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 14,
+      "rank_auc_peak_depth": 0.7857
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 155,
+      "rank_auc_peak_depth": 0.4209
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 155,
+      "recall_311": 0.4508,
+      "precision_311": 0.5613,
+      "lift_vs_base_rate": 0.96,
+      "false_alarm_ratio": 0.4387,
+      "warning_before_threshold_h": {
+       "n": 155,
+       "median_h": 4.33,
+       "p25_h": 2.58,
+       "p75_h": 7.42
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 87,
+       "median_h": 8.37,
+       "p25_h": 5.1,
+       "p75_h": 20.05
+      },
+      "share_with_ge_3h_lead_over_311": 0.805
+     },
+     "0.15m@T+6h": {
+      "flagged": 171,
+      "recall_311": 0.5026,
+      "precision_311": 0.5673,
+      "lift_vs_base_rate": 0.97,
+      "false_alarm_ratio": 0.4327,
+      "warning_before_threshold_h": {
+       "n": 115,
+       "median_h": 3.83,
+       "p25_h": 1.75,
+       "p75_h": 6.58
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 97,
+       "median_h": 8.27,
+       "p25_h": 3.68,
+       "p75_h": 18.0
+      },
+      "share_with_ge_3h_lead_over_311": 0.763
+     },
+     "0.15m@T+9h": {
+      "flagged": 176,
+      "recall_311": 0.5181,
+      "precision_311": 0.5682,
+      "lift_vs_base_rate": 0.97,
+      "false_alarm_ratio": 0.4318,
+      "warning_before_threshold_h": {
+       "n": 72,
+       "median_h": 3.17,
+       "p25_h": 2.33,
+       "p75_h": 6.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 100,
+       "median_h": 8.24,
+       "p25_h": 3.42,
+       "p75_h": 17.9
+      },
+      "share_with_ge_3h_lead_over_311": 0.76
+     },
+     "0.15m@T+12h": {
+      "flagged": 180,
+      "recall_311": 0.5233,
+      "precision_311": 0.5611,
+      "lift_vs_base_rate": 0.96,
+      "false_alarm_ratio": 0.4389,
+      "warning_before_threshold_h": {
+       "n": 46,
+       "median_h": 3.42,
+       "p25_h": 1.04,
+       "p75_h": 5.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 101,
+       "median_h": 8.22,
+       "p25_h": 3.32,
+       "p75_h": 17.87
+      },
+      "share_with_ge_3h_lead_over_311": 0.752
+     },
+     "0.15m@T+14h": {
+      "flagged": 180,
+      "recall_311": 0.5233,
+      "precision_311": 0.5611,
+      "lift_vs_base_rate": 0.96,
+      "false_alarm_ratio": 0.4389,
+      "warning_before_threshold_h": {
+       "n": 29,
+       "median_h": 3.17,
+       "p25_h": 2.17,
+       "p75_h": 4.83
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 101,
+       "median_h": 8.22,
+       "p25_h": 3.32,
+       "p75_h": 17.87
+      },
+      "share_with_ge_3h_lead_over_311": 0.752
+     },
+     "0.30m@T+3h": {
+      "flagged": 81,
+      "recall_311": 0.1969,
+      "precision_311": 0.4691,
+      "lift_vs_base_rate": 0.8,
+      "false_alarm_ratio": 0.5309,
+      "warning_before_threshold_h": {
+       "n": 81,
+       "median_h": 6.5,
+       "p25_h": 5.0,
+       "p75_h": 8.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 38,
+       "median_h": 7.1,
+       "p25_h": 1.65,
+       "p75_h": 17.42
+      },
+      "share_with_ge_3h_lead_over_311": 0.658
+     },
+     "0.30m@T+6h": {
+      "flagged": 95,
+      "recall_311": 0.2487,
+      "precision_311": 0.5053,
+      "lift_vs_base_rate": 0.86,
+      "false_alarm_ratio": 0.4947,
+      "warning_before_threshold_h": {
+       "n": 93,
+       "median_h": 4.17,
+       "p25_h": 2.17,
+       "p75_h": 7.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 48,
+       "median_h": 6.84,
+       "p25_h": 0.49,
+       "p75_h": 15.76
+      },
+      "share_with_ge_3h_lead_over_311": 0.604
+     },
+     "0.30m@T+9h": {
+      "flagged": 106,
+      "recall_311": 0.285,
+      "precision_311": 0.5189,
+      "lift_vs_base_rate": 0.88,
+      "false_alarm_ratio": 0.4811,
+      "warning_before_threshold_h": {
+       "n": 68,
+       "median_h": 4.25,
+       "p25_h": 1.5,
+       "p75_h": 7.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 55,
+       "median_h": 6.32,
+       "p25_h": -0.42,
+       "p75_h": 14.16
+      },
+      "share_with_ge_3h_lead_over_311": 0.564
+     },
+     "0.30m@T+12h": {
+      "flagged": 110,
+      "recall_311": 0.2902,
+      "precision_311": 0.5091,
+      "lift_vs_base_rate": 0.87,
+      "false_alarm_ratio": 0.4909,
+      "warning_before_threshold_h": {
+       "n": 45,
+       "median_h": 4.5,
+       "p25_h": 1.83,
+       "p75_h": 7.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 56,
+       "median_h": 6.46,
+       "p25_h": -0.41,
+       "p75_h": 13.4
+      },
+      "share_with_ge_3h_lead_over_311": 0.571
+     },
+     "0.30m@T+14h": {
+      "flagged": 110,
+      "recall_311": 0.2902,
+      "precision_311": 0.5091,
+      "lift_vs_base_rate": 0.87,
+      "false_alarm_ratio": 0.4909,
+      "warning_before_threshold_h": {
+       "n": 32,
+       "median_h": 3.92,
+       "p25_h": 2.46,
+       "p75_h": 6.04
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 56,
+       "median_h": 6.46,
+       "p25_h": -0.41,
+       "p75_h": 13.4
+      },
+      "share_with_ge_3h_lead_over_311": 0.571
+     }
+    }
+   },
+   "min3_reports": {
+    "n_assets": 329,
+    "n_impacted_311": 57,
+    "prevalence": 0.1733,
+    "rank_auc_peak_depth": 0.4559,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 10,
+      "rank_auc_peak_depth": 0.5021
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 6,
+      "rank_auc_peak_depth": 0.4
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 41,
+      "rank_auc_peak_depth": 0.456
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 155,
+      "recall_311": 0.4211,
+      "precision_311": 0.1548,
+      "lift_vs_base_rate": 0.89,
+      "false_alarm_ratio": 0.8452,
+      "warning_before_threshold_h": {
+       "n": 155,
+       "median_h": 4.33,
+       "p25_h": 2.58,
+       "p75_h": 7.42
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 24,
+       "median_h": 5.87,
+       "p25_h": 1.77,
+       "p75_h": 7.9
+      },
+      "share_with_ge_3h_lead_over_311": 0.667
+     },
+     "0.15m@T+6h": {
+      "flagged": 171,
+      "recall_311": 0.4386,
+      "precision_311": 0.1462,
+      "lift_vs_base_rate": 0.84,
+      "false_alarm_ratio": 0.8538,
+      "warning_before_threshold_h": {
+       "n": 115,
+       "median_h": 3.83,
+       "p25_h": 1.75,
+       "p75_h": 6.58
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 25,
+       "median_h": 6.47,
+       "p25_h": 1.8,
+       "p75_h": 8.32
+      },
+      "share_with_ge_3h_lead_over_311": 0.68
+     },
+     "0.15m@T+9h": {
+      "flagged": 176,
+      "recall_311": 0.4561,
+      "precision_311": 0.1477,
+      "lift_vs_base_rate": 0.85,
+      "false_alarm_ratio": 0.8523,
+      "warning_before_threshold_h": {
+       "n": 72,
+       "median_h": 3.17,
+       "p25_h": 2.33,
+       "p75_h": 6.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 26,
+       "median_h": 6.16,
+       "p25_h": 1.81,
+       "p75_h": 8.18
+      },
+      "share_with_ge_3h_lead_over_311": 0.692
+     },
+     "0.15m@T+12h": {
+      "flagged": 180,
+      "recall_311": 0.4561,
+      "precision_311": 0.1444,
+      "lift_vs_base_rate": 0.83,
+      "false_alarm_ratio": 0.8556,
+      "warning_before_threshold_h": {
+       "n": 46,
+       "median_h": 3.42,
+       "p25_h": 1.04,
+       "p75_h": 5.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 26,
+       "median_h": 6.16,
+       "p25_h": 1.81,
+       "p75_h": 8.18
+      },
+      "share_with_ge_3h_lead_over_311": 0.692
+     },
+     "0.15m@T+14h": {
+      "flagged": 180,
+      "recall_311": 0.4561,
+      "precision_311": 0.1444,
+      "lift_vs_base_rate": 0.83,
+      "false_alarm_ratio": 0.8556,
+      "warning_before_threshold_h": {
+       "n": 29,
+       "median_h": 3.17,
+       "p25_h": 2.17,
+       "p75_h": 4.83
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 26,
+       "median_h": 6.16,
+       "p25_h": 1.81,
+       "p75_h": 8.18
+      },
+      "share_with_ge_3h_lead_over_311": 0.692
+     },
+     "0.30m@T+3h": {
+      "flagged": 81,
+      "recall_311": 0.1579,
+      "precision_311": 0.1111,
+      "lift_vs_base_rate": 0.64,
+      "false_alarm_ratio": 0.8889,
+      "warning_before_threshold_h": {
+       "n": 81,
+       "median_h": 6.5,
+       "p25_h": 5.0,
+       "p75_h": 8.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 9,
+       "median_h": 5.3,
+       "p25_h": 2.4,
+       "p75_h": 7.12
+      },
+      "share_with_ge_3h_lead_over_311": 0.556
+     },
+     "0.30m@T+6h": {
+      "flagged": 95,
+      "recall_311": 0.193,
+      "precision_311": 0.1158,
+      "lift_vs_base_rate": 0.67,
+      "false_alarm_ratio": 0.8842,
+      "warning_before_threshold_h": {
+       "n": 93,
+       "median_h": 4.17,
+       "p25_h": 2.17,
+       "p75_h": 7.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 11,
+       "median_h": 2.6,
+       "p25_h": 0.87,
+       "p75_h": 7.1
+      },
+      "share_with_ge_3h_lead_over_311": 0.455
+     },
+     "0.30m@T+9h": {
+      "flagged": 106,
+      "recall_311": 0.2632,
+      "precision_311": 0.1415,
+      "lift_vs_base_rate": 0.82,
+      "false_alarm_ratio": 0.8585,
+      "warning_before_threshold_h": {
+       "n": 68,
+       "median_h": 4.25,
+       "p25_h": 1.5,
+       "p75_h": 7.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 15,
+       "median_h": 1.22,
+       "p25_h": -1.69,
+       "p75_h": 6.19
+      },
+      "share_with_ge_3h_lead_over_311": 0.333
+     },
+     "0.30m@T+12h": {
+      "flagged": 110,
+      "recall_311": 0.2632,
+      "precision_311": 0.1364,
+      "lift_vs_base_rate": 0.79,
+      "false_alarm_ratio": 0.8636,
+      "warning_before_threshold_h": {
+       "n": 45,
+       "median_h": 4.5,
+       "p25_h": 1.83,
+       "p75_h": 7.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 15,
+       "median_h": 1.22,
+       "p25_h": -1.69,
+       "p75_h": 6.19
+      },
+      "share_with_ge_3h_lead_over_311": 0.333
+     },
+     "0.30m@T+14h": {
+      "flagged": 110,
+      "recall_311": 0.2632,
+      "precision_311": 0.1364,
+      "lift_vs_base_rate": 0.79,
+      "false_alarm_ratio": 0.8636,
+      "warning_before_threshold_h": {
+       "n": 32,
+       "median_h": 3.92,
+       "p25_h": 2.46,
+       "p75_h": 6.04
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 15,
+       "median_h": 1.22,
+       "p25_h": -1.69,
+       "p75_h": 6.19
+      },
+      "share_with_ge_3h_lead_over_311": 0.333
+     }
+    }
+   }
+  },
+  "P50_offset_in_sample": {
+   "quantile": "P50",
+   "offset_m": 0.566,
+   "zero_shot": false,
+   "min1_report": {
+    "n_assets": 329,
+    "n_impacted_311": 193,
+    "prevalence": 0.5866,
+    "rank_auc_peak_depth": 0.4468,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 24,
+      "rank_auc_peak_depth": 0.5188
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 14,
+      "rank_auc_peak_depth": 0.6071
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 155,
+      "rank_auc_peak_depth": 0.4319
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 13,
+      "recall_311": 0.0259,
+      "precision_311": 0.3846,
+      "lift_vs_base_rate": 0.66,
+      "false_alarm_ratio": 0.6154,
+      "warning_before_threshold_h": {
+       "n": 13,
+       "median_h": 6.33,
+       "p25_h": 4.33,
+       "p75_h": 10.0
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 5,
+       "median_h": 7.42,
+       "p25_h": 6.95,
+       "p75_h": 8.85
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.15m@T+6h": {
+      "flagged": 19,
+      "recall_311": 0.0466,
+      "precision_311": 0.4737,
+      "lift_vs_base_rate": 0.81,
+      "false_alarm_ratio": 0.5263,
+      "warning_before_threshold_h": {
+       "n": 17,
+       "median_h": 7.0,
+       "p25_h": 3.33,
+       "p75_h": 10.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 9,
+       "median_h": 8.85,
+       "p25_h": 6.95,
+       "p75_h": 13.52
+      },
+      "share_with_ge_3h_lead_over_311": 0.889
+     },
+     "0.15m@T+9h": {
+      "flagged": 26,
+      "recall_311": 0.0622,
+      "precision_311": 0.4615,
+      "lift_vs_base_rate": 0.79,
+      "false_alarm_ratio": 0.5385,
+      "warning_before_threshold_h": {
+       "n": 21,
+       "median_h": 7.33,
+       "p25_h": 4.0,
+       "p75_h": 9.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 12,
+       "median_h": 11.37,
+       "p25_h": 7.3,
+       "p75_h": 13.14
+      },
+      "share_with_ge_3h_lead_over_311": 0.917
+     },
+     "0.15m@T+12h": {
+      "flagged": 28,
+      "recall_311": 0.0622,
+      "precision_311": 0.4286,
+      "lift_vs_base_rate": 0.73,
+      "false_alarm_ratio": 0.5714,
+      "warning_before_threshold_h": {
+       "n": 19,
+       "median_h": 6.0,
+       "p25_h": 4.17,
+       "p75_h": 7.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 12,
+       "median_h": 11.37,
+       "p25_h": 7.3,
+       "p75_h": 13.14
+      },
+      "share_with_ge_3h_lead_over_311": 0.917
+     },
+     "0.15m@T+14h": {
+      "flagged": 28,
+      "recall_311": 0.0622,
+      "precision_311": 0.4286,
+      "lift_vs_base_rate": 0.73,
+      "false_alarm_ratio": 0.5714,
+      "warning_before_threshold_h": {
+       "n": 15,
+       "median_h": 4.17,
+       "p25_h": 3.58,
+       "p75_h": 6.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 12,
+       "median_h": 11.37,
+       "p25_h": 7.3,
+       "p75_h": 13.14
+      },
+      "share_with_ge_3h_lead_over_311": 0.917
+     },
+     "0.30m@T+3h": {
+      "flagged": 5,
+      "recall_311": 0.0207,
+      "precision_311": 0.8,
+      "lift_vs_base_rate": 1.36,
+      "false_alarm_ratio": 0.2,
+      "warning_before_threshold_h": {
+       "n": 5,
+       "median_h": 8.67,
+       "p25_h": 5.67,
+       "p75_h": 11.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 4,
+       "median_h": 3.8,
+       "p25_h": 2.75,
+       "p75_h": 4.87
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     },
+     "0.30m@T+6h": {
+      "flagged": 5,
+      "recall_311": 0.0207,
+      "precision_311": 0.8,
+      "lift_vs_base_rate": 1.36,
+      "false_alarm_ratio": 0.2,
+      "warning_before_threshold_h": {
+       "n": 5,
+       "median_h": 5.67,
+       "p25_h": 2.67,
+       "p75_h": 8.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 4,
+       "median_h": 3.8,
+       "p25_h": 2.75,
+       "p75_h": 4.87
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     },
+     "0.30m@T+9h": {
+      "flagged": 5,
+      "recall_311": 0.0207,
+      "precision_311": 0.8,
+      "lift_vs_base_rate": 1.36,
+      "false_alarm_ratio": 0.2,
+      "warning_before_threshold_h": {
+       "n": 3,
+       "median_h": 5.33,
+       "p25_h": 4.0,
+       "p75_h": 5.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 4,
+       "median_h": 3.8,
+       "p25_h": 2.75,
+       "p75_h": 4.87
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     },
+     "0.30m@T+12h": {
+      "flagged": 7,
+      "recall_311": 0.0259,
+      "precision_311": 0.7143,
+      "lift_vs_base_rate": 1.22,
+      "false_alarm_ratio": 0.2857,
+      "warning_before_threshold_h": {
+       "n": 4,
+       "median_h": 5.83,
+       "p25_h": 2.33,
+       "p75_h": 9.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 5,
+       "median_h": 3.68,
+       "p25_h": -0.05,
+       "p75_h": 3.92
+      },
+      "share_with_ge_3h_lead_over_311": 0.6
+     },
+     "0.30m@T+14h": {
+      "flagged": 7,
+      "recall_311": 0.0259,
+      "precision_311": 0.7143,
+      "lift_vs_base_rate": 1.22,
+      "false_alarm_ratio": 0.2857,
+      "warning_before_threshold_h": {
+       "n": 4,
+       "median_h": 3.83,
+       "p25_h": 0.33,
+       "p75_h": 7.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 5,
+       "median_h": 3.68,
+       "p25_h": -0.05,
+       "p75_h": 3.92
+      },
+      "share_with_ge_3h_lead_over_311": 0.6
+     }
+    }
+   },
+   "min3_reports": {
+    "n_assets": 329,
+    "n_impacted_311": 57,
+    "prevalence": 0.1733,
+    "rank_auc_peak_depth": 0.4558,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 10,
+      "rank_auc_peak_depth": 0.4896
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 6,
+      "rank_auc_peak_depth": 0.35
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 41,
+      "rank_auc_peak_depth": 0.4578
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 13,
+      "recall_311": 0.0526,
+      "precision_311": 0.2308,
+      "lift_vs_base_rate": 1.33,
+      "false_alarm_ratio": 0.7692,
+      "warning_before_threshold_h": {
+       "n": 13,
+       "median_h": 6.33,
+       "p25_h": 4.33,
+       "p75_h": 10.0
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 7.42,
+       "p25_h": 6.1,
+       "p75_h": 8.13
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.15m@T+6h": {
+      "flagged": 19,
+      "recall_311": 0.0526,
+      "precision_311": 0.1579,
+      "lift_vs_base_rate": 0.91,
+      "false_alarm_ratio": 0.8421,
+      "warning_before_threshold_h": {
+       "n": 17,
+       "median_h": 7.0,
+       "p25_h": 3.33,
+       "p75_h": 10.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 7.42,
+       "p25_h": 6.1,
+       "p75_h": 8.13
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.15m@T+9h": {
+      "flagged": 26,
+      "recall_311": 0.0526,
+      "precision_311": 0.1154,
+      "lift_vs_base_rate": 0.67,
+      "false_alarm_ratio": 0.8846,
+      "warning_before_threshold_h": {
+       "n": 21,
+       "median_h": 7.33,
+       "p25_h": 4.0,
+       "p75_h": 9.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 7.42,
+       "p25_h": 6.1,
+       "p75_h": 8.13
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.15m@T+12h": {
+      "flagged": 28,
+      "recall_311": 0.0526,
+      "precision_311": 0.1071,
+      "lift_vs_base_rate": 0.62,
+      "false_alarm_ratio": 0.8929,
+      "warning_before_threshold_h": {
+       "n": 19,
+       "median_h": 6.0,
+       "p25_h": 4.17,
+       "p75_h": 7.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 7.42,
+       "p25_h": 6.1,
+       "p75_h": 8.13
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.15m@T+14h": {
+      "flagged": 28,
+      "recall_311": 0.0526,
+      "precision_311": 0.1071,
+      "lift_vs_base_rate": 0.62,
+      "false_alarm_ratio": 0.8929,
+      "warning_before_threshold_h": {
+       "n": 15,
+       "median_h": 4.17,
+       "p25_h": 3.58,
+       "p75_h": 6.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 7.42,
+       "p25_h": 6.1,
+       "p75_h": 8.13
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.30m@T+3h": {
+      "flagged": 5,
+      "recall_311": 0.0351,
+      "precision_311": 0.4,
+      "lift_vs_base_rate": 2.31,
+      "false_alarm_ratio": 0.6,
+      "warning_before_threshold_h": {
+       "n": 5,
+       "median_h": 8.67,
+       "p25_h": 5.67,
+       "p75_h": 11.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 2,
+       "median_h": 3.8,
+       "p25_h": 3.74,
+       "p75_h": 3.86
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.30m@T+6h": {
+      "flagged": 5,
+      "recall_311": 0.0351,
+      "precision_311": 0.4,
+      "lift_vs_base_rate": 2.31,
+      "false_alarm_ratio": 0.6,
+      "warning_before_threshold_h": {
+       "n": 5,
+       "median_h": 5.67,
+       "p25_h": 2.67,
+       "p75_h": 8.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 2,
+       "median_h": 3.8,
+       "p25_h": 3.74,
+       "p75_h": 3.86
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.30m@T+9h": {
+      "flagged": 5,
+      "recall_311": 0.0351,
+      "precision_311": 0.4,
+      "lift_vs_base_rate": 2.31,
+      "false_alarm_ratio": 0.6,
+      "warning_before_threshold_h": {
+       "n": 3,
+       "median_h": 5.33,
+       "p25_h": 4.0,
+       "p75_h": 5.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 2,
+       "median_h": 3.8,
+       "p25_h": 3.74,
+       "p75_h": 3.86
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.30m@T+12h": {
+      "flagged": 7,
+      "recall_311": 0.0526,
+      "precision_311": 0.4286,
+      "lift_vs_base_rate": 2.47,
+      "false_alarm_ratio": 0.5714,
+      "warning_before_threshold_h": {
+       "n": 4,
+       "median_h": 5.83,
+       "p25_h": 2.33,
+       "p75_h": 9.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 3.68,
+       "p25_h": -1.77,
+       "p75_h": 3.8
+      },
+      "share_with_ge_3h_lead_over_311": 0.667
+     },
+     "0.30m@T+14h": {
+      "flagged": 7,
+      "recall_311": 0.0526,
+      "precision_311": 0.4286,
+      "lift_vs_base_rate": 2.47,
+      "false_alarm_ratio": 0.5714,
+      "warning_before_threshold_h": {
+       "n": 4,
+       "median_h": 3.83,
+       "p25_h": 0.33,
+       "p75_h": 7.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 3.68,
+       "p25_h": -1.77,
+       "p75_h": 3.8
+      },
+      "share_with_ge_3h_lead_over_311": 0.667
+     }
+    }
+   }
+  },
+  "P90_raw": {
+   "quantile": "P90",
+   "offset_m": 0.0,
+   "zero_shot": true,
+   "min1_report": {
+    "n_assets": 329,
+    "n_impacted_311": 193,
+    "prevalence": 0.5866,
+    "rank_auc_peak_depth": 0.4551,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 24,
+      "rank_auc_peak_depth": 0.7333
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 14,
+      "rank_auc_peak_depth": 0.7857
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 155,
+      "rank_auc_peak_depth": 0.421
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 181,
+      "recall_311": 0.5285,
+      "precision_311": 0.5635,
+      "lift_vs_base_rate": 0.96,
+      "false_alarm_ratio": 0.4365,
+      "warning_before_threshold_h": {
+       "n": 180,
+       "median_h": 3.5,
+       "p25_h": 1.67,
+       "p75_h": 6.0
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 102,
+       "median_h": 9.53,
+       "p25_h": 6.54,
+       "p75_h": 20.34
+      },
+      "share_with_ge_3h_lead_over_311": 0.912
+     },
+     "0.15m@T+6h": {
+      "flagged": 195,
+      "recall_311": 0.5751,
+      "precision_311": 0.5692,
+      "lift_vs_base_rate": 0.97,
+      "false_alarm_ratio": 0.4308,
+      "warning_before_threshold_h": {
+       "n": 112,
+       "median_h": 3.0,
+       "p25_h": 1.5,
+       "p75_h": 5.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 111,
+       "median_h": 9.4,
+       "p25_h": 5.72,
+       "p75_h": 19.68
+      },
+      "share_with_ge_3h_lead_over_311": 0.865
+     },
+     "0.15m@T+9h": {
+      "flagged": 203,
+      "recall_311": 0.5959,
+      "precision_311": 0.5665,
+      "lift_vs_base_rate": 0.97,
+      "false_alarm_ratio": 0.4335,
+      "warning_before_threshold_h": {
+       "n": 62,
+       "median_h": 3.25,
+       "p25_h": 1.54,
+       "p75_h": 7.96
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 115,
+       "median_h": 9.4,
+       "p25_h": 5.48,
+       "p75_h": 19.28
+      },
+      "share_with_ge_3h_lead_over_311": 0.852
+     },
+     "0.15m@T+12h": {
+      "flagged": 210,
+      "recall_311": 0.6269,
+      "precision_311": 0.5762,
+      "lift_vs_base_rate": 0.98,
+      "false_alarm_ratio": 0.4238,
+      "warning_before_threshold_h": {
+       "n": 39,
+       "median_h": 5.17,
+       "p25_h": 3.08,
+       "p75_h": 7.25
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 121,
+       "median_h": 9.3,
+       "p25_h": 5.13,
+       "p75_h": 18.73
+      },
+      "share_with_ge_3h_lead_over_311": 0.826
+     },
+     "0.15m@T+14h": {
+      "flagged": 210,
+      "recall_311": 0.6269,
+      "precision_311": 0.5762,
+      "lift_vs_base_rate": 0.98,
+      "false_alarm_ratio": 0.4238,
+      "warning_before_threshold_h": {
+       "n": 30,
+       "median_h": 4.08,
+       "p25_h": 3.04,
+       "p75_h": 6.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 121,
+       "median_h": 9.3,
+       "p25_h": 5.13,
+       "p75_h": 18.73
+      },
+      "share_with_ge_3h_lead_over_311": 0.826
+     },
+     "0.30m@T+3h": {
+      "flagged": 114,
+      "recall_311": 0.3109,
+      "precision_311": 0.5263,
+      "lift_vs_base_rate": 0.9,
+      "false_alarm_ratio": 0.4737,
+      "warning_before_threshold_h": {
+       "n": 114,
+       "median_h": 5.08,
+       "p25_h": 3.5,
+       "p75_h": 7.92
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 60,
+       "median_h": 7.69,
+       "p25_h": 4.15,
+       "p75_h": 18.57
+      },
+      "share_with_ge_3h_lead_over_311": 0.833
+     },
+     "0.30m@T+6h": {
+      "flagged": 122,
+      "recall_311": 0.342,
+      "precision_311": 0.541,
+      "lift_vs_base_rate": 0.92,
+      "false_alarm_ratio": 0.459,
+      "warning_before_threshold_h": {
+       "n": 110,
+       "median_h": 3.08,
+       "p25_h": 1.33,
+       "p75_h": 5.83
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 66,
+       "median_h": 7.69,
+       "p25_h": 3.72,
+       "p75_h": 18.62
+      },
+      "share_with_ge_3h_lead_over_311": 0.803
+     },
+     "0.30m@T+9h": {
+      "flagged": 142,
+      "recall_311": 0.3886,
+      "precision_311": 0.5282,
+      "lift_vs_base_rate": 0.9,
+      "false_alarm_ratio": 0.4718,
+      "warning_before_threshold_h": {
+       "n": 75,
+       "median_h": 4.17,
+       "p25_h": 2.0,
+       "p75_h": 9.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 75,
+       "median_h": 7.3,
+       "p25_h": 3.38,
+       "p75_h": 15.21
+      },
+      "share_with_ge_3h_lead_over_311": 0.76
+     },
+     "0.30m@T+12h": {
+      "flagged": 149,
+      "recall_311": 0.4249,
+      "precision_311": 0.5503,
+      "lift_vs_base_rate": 0.94,
+      "false_alarm_ratio": 0.4497,
+      "warning_before_threshold_h": {
+       "n": 52,
+       "median_h": 6.17,
+       "p25_h": 2.33,
+       "p75_h": 7.83
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 82,
+       "median_h": 6.28,
+       "p25_h": 1.43,
+       "p75_h": 14.76
+      },
+      "share_with_ge_3h_lead_over_311": 0.707
+     },
+     "0.30m@T+14h": {
+      "flagged": 149,
+      "recall_311": 0.4249,
+      "precision_311": 0.5503,
+      "lift_vs_base_rate": 0.94,
+      "false_alarm_ratio": 0.4497,
+      "warning_before_threshold_h": {
+       "n": 39,
+       "median_h": 5.5,
+       "p25_h": 3.42,
+       "p75_h": 6.08
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 82,
+       "median_h": 6.28,
+       "p25_h": 1.43,
+       "p75_h": 14.76
+      },
+      "share_with_ge_3h_lead_over_311": 0.707
+     }
+    }
+   },
+   "min3_reports": {
+    "n_assets": 329,
+    "n_impacted_311": 57,
+    "prevalence": 0.1733,
+    "rank_auc_peak_depth": 0.4561,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 10,
+      "rank_auc_peak_depth": 0.5021
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 6,
+      "rank_auc_peak_depth": 0.4
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 41,
+      "rank_auc_peak_depth": 0.4563
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 181,
+      "recall_311": 0.4561,
+      "precision_311": 0.1436,
+      "lift_vs_base_rate": 0.83,
+      "false_alarm_ratio": 0.8564,
+      "warning_before_threshold_h": {
+       "n": 180,
+       "median_h": 3.5,
+       "p25_h": 1.67,
+       "p75_h": 6.0
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 26,
+       "median_h": 8.04,
+       "p25_h": 5.39,
+       "p75_h": 9.7
+      },
+      "share_with_ge_3h_lead_over_311": 0.885
+     },
+     "0.15m@T+6h": {
+      "flagged": 195,
+      "recall_311": 0.5088,
+      "precision_311": 0.1487,
+      "lift_vs_base_rate": 0.86,
+      "false_alarm_ratio": 0.8513,
+      "warning_before_threshold_h": {
+       "n": 112,
+       "median_h": 3.0,
+       "p25_h": 1.5,
+       "p75_h": 5.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 29,
+       "median_h": 7.28,
+       "p25_h": 4.85,
+       "p75_h": 9.42
+      },
+      "share_with_ge_3h_lead_over_311": 0.793
+     },
+     "0.15m@T+9h": {
+      "flagged": 203,
+      "recall_311": 0.5439,
+      "precision_311": 0.1527,
+      "lift_vs_base_rate": 0.88,
+      "false_alarm_ratio": 0.8473,
+      "warning_before_threshold_h": {
+       "n": 62,
+       "median_h": 3.25,
+       "p25_h": 1.54,
+       "p75_h": 7.96
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 31,
+       "median_h": 7.27,
+       "p25_h": 1.72,
+       "p75_h": 9.26
+      },
+      "share_with_ge_3h_lead_over_311": 0.742
+     },
+     "0.15m@T+12h": {
+      "flagged": 210,
+      "recall_311": 0.5965,
+      "precision_311": 0.1619,
+      "lift_vs_base_rate": 0.93,
+      "false_alarm_ratio": 0.8381,
+      "warning_before_threshold_h": {
+       "n": 39,
+       "median_h": 5.17,
+       "p25_h": 3.08,
+       "p75_h": 7.25
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 34,
+       "median_h": 6.41,
+       "p25_h": -1.95,
+       "p75_h": 9.06
+      },
+      "share_with_ge_3h_lead_over_311": 0.676
+     },
+     "0.15m@T+14h": {
+      "flagged": 210,
+      "recall_311": 0.5965,
+      "precision_311": 0.1619,
+      "lift_vs_base_rate": 0.93,
+      "false_alarm_ratio": 0.8381,
+      "warning_before_threshold_h": {
+       "n": 30,
+       "median_h": 4.08,
+       "p25_h": 3.04,
+       "p75_h": 6.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 34,
+       "median_h": 6.41,
+       "p25_h": -1.95,
+       "p75_h": 9.06
+      },
+      "share_with_ge_3h_lead_over_311": 0.676
+     },
+     "0.30m@T+3h": {
+      "flagged": 114,
+      "recall_311": 0.2632,
+      "precision_311": 0.1316,
+      "lift_vs_base_rate": 0.76,
+      "false_alarm_ratio": 0.8684,
+      "warning_before_threshold_h": {
+       "n": 114,
+       "median_h": 5.08,
+       "p25_h": 3.5,
+       "p75_h": 7.92
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 15,
+       "median_h": 4.88,
+       "p25_h": 3.74,
+       "p75_h": 7.69
+      },
+      "share_with_ge_3h_lead_over_311": 0.8
+     },
+     "0.30m@T+6h": {
+      "flagged": 122,
+      "recall_311": 0.2982,
+      "precision_311": 0.1393,
+      "lift_vs_base_rate": 0.8,
+      "false_alarm_ratio": 0.8607,
+      "warning_before_threshold_h": {
+       "n": 110,
+       "median_h": 3.08,
+       "p25_h": 1.33,
+       "p75_h": 5.83
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 17,
+       "median_h": 4.82,
+       "p25_h": 1.27,
+       "p75_h": 7.3
+      },
+      "share_with_ge_3h_lead_over_311": 0.706
+     },
+     "0.30m@T+9h": {
+      "flagged": 142,
+      "recall_311": 0.3158,
+      "precision_311": 0.1268,
+      "lift_vs_base_rate": 0.73,
+      "false_alarm_ratio": 0.8732,
+      "warning_before_threshold_h": {
+       "n": 75,
+       "median_h": 4.17,
+       "p25_h": 2.0,
+       "p75_h": 9.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 18,
+       "median_h": 4.71,
+       "p25_h": 0.72,
+       "p75_h": 6.88
+      },
+      "share_with_ge_3h_lead_over_311": 0.667
+     },
+     "0.30m@T+12h": {
+      "flagged": 149,
+      "recall_311": 0.4035,
+      "precision_311": 0.1544,
+      "lift_vs_base_rate": 0.89,
+      "false_alarm_ratio": 0.8456,
+      "warning_before_threshold_h": {
+       "n": 52,
+       "median_h": 6.17,
+       "p25_h": 2.33,
+       "p75_h": 7.83
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 23,
+       "median_h": 3.3,
+       "p25_h": -6.34,
+       "p75_h": 5.33
+      },
+      "share_with_ge_3h_lead_over_311": 0.522
+     },
+     "0.30m@T+14h": {
+      "flagged": 149,
+      "recall_311": 0.4035,
+      "precision_311": 0.1544,
+      "lift_vs_base_rate": 0.89,
+      "false_alarm_ratio": 0.8456,
+      "warning_before_threshold_h": {
+       "n": 39,
+       "median_h": 5.5,
+       "p25_h": 3.42,
+       "p75_h": 6.08
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 23,
+       "median_h": 3.3,
+       "p25_h": -6.34,
+       "p75_h": 5.33
+      },
+      "share_with_ge_3h_lead_over_311": 0.522
+     }
+    }
+   }
+  },
+  "P90_offset_in_sample": {
+   "quantile": "P90",
+   "offset_m": 0.566,
+   "zero_shot": false,
+   "min1_report": {
+    "n_assets": 329,
+    "n_impacted_311": 193,
+    "prevalence": 0.5866,
+    "rank_auc_peak_depth": 0.4374,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 24,
+      "rank_auc_peak_depth": 0.5375
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 14,
+      "rank_auc_peak_depth": 0.6429
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 155,
+      "rank_auc_peak_depth": 0.4202
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 54,
+      "recall_311": 0.114,
+      "precision_311": 0.4074,
+      "lift_vs_base_rate": 0.69,
+      "false_alarm_ratio": 0.5926,
+      "warning_before_threshold_h": {
+       "n": 54,
+       "median_h": 4.17,
+       "p25_h": 3.67,
+       "p75_h": 7.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 22,
+       "median_h": 10.95,
+       "p25_h": 7.67,
+       "p75_h": 22.89
+      },
+      "share_with_ge_3h_lead_over_311": 0.909
+     },
+     "0.15m@T+6h": {
+      "flagged": 56,
+      "recall_311": 0.1244,
+      "precision_311": 0.4286,
+      "lift_vs_base_rate": 0.73,
+      "false_alarm_ratio": 0.5714,
+      "warning_before_threshold_h": {
+       "n": 47,
+       "median_h": 2.0,
+       "p25_h": 0.92,
+       "p75_h": 4.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 24,
+       "median_h": 10.15,
+       "p25_h": 5.94,
+       "p75_h": 20.3
+      },
+      "share_with_ge_3h_lead_over_311": 0.833
+     },
+     "0.15m@T+9h": {
+      "flagged": 58,
+      "recall_311": 0.1244,
+      "precision_311": 0.4138,
+      "lift_vs_base_rate": 0.71,
+      "false_alarm_ratio": 0.5862,
+      "warning_before_threshold_h": {
+       "n": 20,
+       "median_h": 3.5,
+       "p25_h": 1.33,
+       "p75_h": 5.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 24,
+       "median_h": 10.15,
+       "p25_h": 5.94,
+       "p75_h": 20.3
+      },
+      "share_with_ge_3h_lead_over_311": 0.833
+     },
+     "0.15m@T+12h": {
+      "flagged": 58,
+      "recall_311": 0.1244,
+      "precision_311": 0.4138,
+      "lift_vs_base_rate": 0.71,
+      "false_alarm_ratio": 0.5862,
+      "warning_before_threshold_h": {
+       "n": 10,
+       "median_h": 2.67,
+       "p25_h": 1.75,
+       "p75_h": 3.62
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 24,
+       "median_h": 10.15,
+       "p25_h": 5.94,
+       "p75_h": 20.3
+      },
+      "share_with_ge_3h_lead_over_311": 0.833
+     },
+     "0.15m@T+14h": {
+      "flagged": 58,
+      "recall_311": 0.1244,
+      "precision_311": 0.4138,
+      "lift_vs_base_rate": 0.71,
+      "false_alarm_ratio": 0.5862,
+      "warning_before_threshold_h": {
+       "n": 6,
+       "median_h": 1.58,
+       "p25_h": 0.87,
+       "p75_h": 3.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 24,
+       "median_h": 10.15,
+       "p25_h": 5.94,
+       "p75_h": 20.3
+      },
+      "share_with_ge_3h_lead_over_311": 0.833
+     },
+     "0.30m@T+3h": {
+      "flagged": 31,
+      "recall_311": 0.0674,
+      "precision_311": 0.4194,
+      "lift_vs_base_rate": 0.71,
+      "false_alarm_ratio": 0.5806,
+      "warning_before_threshold_h": {
+       "n": 31,
+       "median_h": 9.0,
+       "p25_h": 7.08,
+       "p75_h": 10.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 13,
+       "median_h": 9.38,
+       "p25_h": 6.62,
+       "p75_h": 18.52
+      },
+      "share_with_ge_3h_lead_over_311": 0.923
+     },
+     "0.30m@T+6h": {
+      "flagged": 33,
+      "recall_311": 0.0674,
+      "precision_311": 0.3939,
+      "lift_vs_base_rate": 0.67,
+      "false_alarm_ratio": 0.6061,
+      "warning_before_threshold_h": {
+       "n": 31,
+       "median_h": 6.5,
+       "p25_h": 5.0,
+       "p75_h": 7.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 13,
+       "median_h": 9.38,
+       "p25_h": 6.62,
+       "p75_h": 18.52
+      },
+      "share_with_ge_3h_lead_over_311": 0.923
+     },
+     "0.30m@T+9h": {
+      "flagged": 38,
+      "recall_311": 0.0829,
+      "precision_311": 0.4211,
+      "lift_vs_base_rate": 0.72,
+      "false_alarm_ratio": 0.5789,
+      "warning_before_threshold_h": {
+       "n": 32,
+       "median_h": 3.92,
+       "p25_h": 3.0,
+       "p75_h": 5.62
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 16,
+       "median_h": 7.55,
+       "p25_h": 2.63,
+       "p75_h": 18.52
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     },
+     "0.30m@T+12h": {
+      "flagged": 38,
+      "recall_311": 0.0829,
+      "precision_311": 0.4211,
+      "lift_vs_base_rate": 0.72,
+      "false_alarm_ratio": 0.5789,
+      "warning_before_threshold_h": {
+       "n": 22,
+       "median_h": 1.67,
+       "p25_h": 0.88,
+       "p75_h": 5.0
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 16,
+       "median_h": 7.55,
+       "p25_h": 2.63,
+       "p75_h": 18.52
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     },
+     "0.30m@T+14h": {
+      "flagged": 38,
+      "recall_311": 0.0829,
+      "precision_311": 0.4211,
+      "lift_vs_base_rate": 0.72,
+      "false_alarm_ratio": 0.5789,
+      "warning_before_threshold_h": {
+       "n": 9,
+       "median_h": 4.67,
+       "p25_h": 3.0,
+       "p75_h": 5.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 16,
+       "median_h": 7.55,
+       "p25_h": 2.63,
+       "p75_h": 18.52
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     }
+    }
+   },
+   "min3_reports": {
+    "n_assets": 329,
+    "n_impacted_311": 57,
+    "prevalence": 0.1733,
+    "rank_auc_peak_depth": 0.4495,
+    "by_type": {
+     "hospital": {
+      "n": 34,
+      "n_impacted_311": 10,
+      "rank_auc_peak_depth": 0.4708
+     },
+     "substation": {
+      "n": 16,
+      "n_impacted_311": 6,
+      "rank_auc_peak_depth": 0.4083
+     },
+     "subway": {
+      "n": 279,
+      "n_impacted_311": 41,
+      "rank_auc_peak_depth": 0.4507
+     }
+    },
+    "by_decision_time": {
+     "0.15m@T+3h": {
+      "flagged": 54,
+      "recall_311": 0.0702,
+      "precision_311": 0.0741,
+      "lift_vs_base_rate": 0.43,
+      "false_alarm_ratio": 0.9259,
+      "warning_before_threshold_h": {
+       "n": 54,
+       "median_h": 4.17,
+       "p25_h": 3.67,
+       "p75_h": 7.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 4,
+       "median_h": 8.77,
+       "p25_h": 7.93,
+       "p75_h": 9.3
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.15m@T+6h": {
+      "flagged": 56,
+      "recall_311": 0.0877,
+      "precision_311": 0.0893,
+      "lift_vs_base_rate": 0.52,
+      "false_alarm_ratio": 0.9107,
+      "warning_before_threshold_h": {
+       "n": 47,
+       "median_h": 2.0,
+       "p25_h": 0.92,
+       "p75_h": 4.5
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 5,
+       "median_h": 8.75,
+       "p25_h": 5.47,
+       "p75_h": 8.78
+      },
+      "share_with_ge_3h_lead_over_311": 0.8
+     },
+     "0.15m@T+9h": {
+      "flagged": 58,
+      "recall_311": 0.0877,
+      "precision_311": 0.0862,
+      "lift_vs_base_rate": 0.5,
+      "false_alarm_ratio": 0.9138,
+      "warning_before_threshold_h": {
+       "n": 20,
+       "median_h": 3.5,
+       "p25_h": 1.33,
+       "p75_h": 5.67
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 5,
+       "median_h": 8.75,
+       "p25_h": 5.47,
+       "p75_h": 8.78
+      },
+      "share_with_ge_3h_lead_over_311": 0.8
+     },
+     "0.15m@T+12h": {
+      "flagged": 58,
+      "recall_311": 0.0877,
+      "precision_311": 0.0862,
+      "lift_vs_base_rate": 0.5,
+      "false_alarm_ratio": 0.9138,
+      "warning_before_threshold_h": {
+       "n": 10,
+       "median_h": 2.67,
+       "p25_h": 1.75,
+       "p75_h": 3.62
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 5,
+       "median_h": 8.75,
+       "p25_h": 5.47,
+       "p75_h": 8.78
+      },
+      "share_with_ge_3h_lead_over_311": 0.8
+     },
+     "0.15m@T+14h": {
+      "flagged": 58,
+      "recall_311": 0.0877,
+      "precision_311": 0.0862,
+      "lift_vs_base_rate": 0.5,
+      "false_alarm_ratio": 0.9138,
+      "warning_before_threshold_h": {
+       "n": 6,
+       "median_h": 1.58,
+       "p25_h": 0.87,
+       "p75_h": 3.54
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 5,
+       "median_h": 8.75,
+       "p25_h": 5.47,
+       "p75_h": 8.78
+      },
+      "share_with_ge_3h_lead_over_311": 0.8
+     },
+     "0.30m@T+3h": {
+      "flagged": 31,
+      "recall_311": 0.0526,
+      "precision_311": 0.0968,
+      "lift_vs_base_rate": 0.56,
+      "false_alarm_ratio": 0.9032,
+      "warning_before_threshold_h": {
+       "n": 31,
+       "median_h": 9.0,
+       "p25_h": 7.08,
+       "p75_h": 10.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 6.75,
+       "p25_h": 5.93,
+       "p75_h": 7.55
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.30m@T+6h": {
+      "flagged": 33,
+      "recall_311": 0.0526,
+      "precision_311": 0.0909,
+      "lift_vs_base_rate": 0.52,
+      "false_alarm_ratio": 0.9091,
+      "warning_before_threshold_h": {
+       "n": 31,
+       "median_h": 6.5,
+       "p25_h": 5.0,
+       "p75_h": 7.33
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 3,
+       "median_h": 6.75,
+       "p25_h": 5.93,
+       "p75_h": 7.55
+      },
+      "share_with_ge_3h_lead_over_311": 1.0
+     },
+     "0.30m@T+9h": {
+      "flagged": 38,
+      "recall_311": 0.0702,
+      "precision_311": 0.1053,
+      "lift_vs_base_rate": 0.61,
+      "false_alarm_ratio": 0.8947,
+      "warning_before_threshold_h": {
+       "n": 32,
+       "median_h": 3.92,
+       "p25_h": 3.0,
+       "p75_h": 5.62
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 4,
+       "median_h": 5.93,
+       "p25_h": 2.62,
+       "p75_h": 7.15
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     },
+     "0.30m@T+12h": {
+      "flagged": 38,
+      "recall_311": 0.0702,
+      "precision_311": 0.1053,
+      "lift_vs_base_rate": 0.61,
+      "false_alarm_ratio": 0.8947,
+      "warning_before_threshold_h": {
+       "n": 22,
+       "median_h": 1.67,
+       "p25_h": 0.88,
+       "p75_h": 5.0
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 4,
+       "median_h": 5.93,
+       "p25_h": 2.62,
+       "p75_h": 7.15
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     },
+     "0.30m@T+14h": {
+      "flagged": 38,
+      "recall_311": 0.0702,
+      "precision_311": 0.1053,
+      "lift_vs_base_rate": 0.61,
+      "false_alarm_ratio": 0.8947,
+      "warning_before_threshold_h": {
+       "n": 9,
+       "median_h": 4.67,
+       "p25_h": 3.0,
+       "p75_h": 5.17
+      },
+      "model_crossing_before_first_311_h": {
+       "n": 4,
+       "median_h": 5.93,
+       "p25_h": 2.62,
+       "p75_h": 7.15
+      },
+      "share_with_ge_3h_lead_over_311": 0.75
+     }
+    }
+   }
+  }
+ },
+ "corridors": {
+  "P50": {
+   "BQE": {
+    "scorable": true,
+    "n_edges": 16,
+    "peak_depth_m": 1.116,
+    "first_h_ge_0.15m": 5,
+    "first_h_ge_0.30m": 7,
+    "flagged_impassable_by": {
+     "T+3h": false,
+     "T+6h": false,
+     "T+9h": true,
+     "T+12h": true,
+     "T+14h": true
+    },
+    "flagged_impassable_by_peak_or_earlier": true,
+    "n_311_flood_reports_within_400m": 55,
+    "first_311_h": 1.52
+   },
+   "Major Deegan Expy": {
+    "scorable": true,
+    "n_edges": 4,
+    "peak_depth_m": 0.18,
+    "first_h_ge_0.15m": 18,
+    "first_h_ge_0.30m": null,
+    "flagged_impassable_by": {
+     "T+3h": false,
+     "T+6h": false,
+     "T+9h": false,
+     "T+12h": false,
+     "T+14h": false
+    },
+    "flagged_impassable_by_peak_or_earlier": false,
+    "n_311_flood_reports_within_400m": 10,
+    "first_311_h": 4.87
+   },
+   "FDR Drive": {
+    "scorable": true,
+    "n_edges": 12,
+    "peak_depth_m": 0.462,
+    "first_h_ge_0.15m": 7,
+    "first_h_ge_0.30m": 13,
+    "flagged_impassable_by": {
+     "T+3h": false,
+     "T+6h": false,
+     "T+9h": false,
+     "T+12h": false,
+     "T+14h": true
+    },
+    "flagged_impassable_by_peak_or_earlier": true,
+    "n_311_flood_reports_within_400m": 18,
+    "first_311_h": 9.78
+   },
+   "Belt Pkwy": {
+    "scorable": false,
+    "reason": "corridor is not in the 72-node emergency routing graph"
+   }
+  },
+  "P90": {
+   "BQE": {
+    "scorable": true,
+    "n_edges": 16,
+    "peak_depth_m": 1.54,
+    "first_h_ge_0.15m": 4,
+    "first_h_ge_0.30m": 6,
+    "flagged_impassable_by": {
+     "T+3h": false,
+     "T+6h": true,
+     "T+9h": true,
+     "T+12h": true,
+     "T+14h": true
+    },
+    "flagged_impassable_by_peak_or_earlier": true,
+    "n_311_flood_reports_within_400m": 55,
+    "first_311_h": 1.52
+   },
+   "Major Deegan Expy": {
+    "scorable": true,
+    "n_edges": 4,
+    "peak_depth_m": 0.248,
+    "first_h_ge_0.15m": 12,
+    "first_h_ge_0.30m": null,
+    "flagged_impassable_by": {
+     "T+3h": false,
+     "T+6h": false,
+     "T+9h": false,
+     "T+12h": false,
+     "T+14h": false
+    },
+    "flagged_impassable_by_peak_or_earlier": false,
+    "n_311_flood_reports_within_400m": 10,
+    "first_311_h": 4.87
+   },
+   "FDR Drive": {
+    "scorable": true,
+    "n_edges": 12,
+    "peak_depth_m": 0.638,
+    "first_h_ge_0.15m": 6,
+    "first_h_ge_0.30m": 10,
+    "flagged_impassable_by": {
+     "T+3h": false,
+     "T+6h": false,
+     "T+9h": false,
+     "T+12h": true,
+     "T+14h": true
+    },
+    "flagged_impassable_by_peak_or_earlier": true,
+    "n_311_flood_reports_within_400m": 18,
+    "first_311_h": 9.78
+   },
+   "Belt Pkwy": {
+    "scorable": false,
+    "reason": "corridor is not in the 72-node emergency routing graph"
+   }
+  }
+ },
+ "hospital_access": {
+  "P50": {
+   "scored": false,
+   "reason": "no documented per-hospital access outcomes exist in the repo; model-only",
+   "per_decision_time": {
+    "T+3h": {
+     "unreachable": [],
+     "hospitals_reachable_pct": 100.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+6h": {
+     "unreachable": [],
+     "hospitals_reachable_pct": 100.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+9h": {
+     "unreachable": [
+      "Coney Island Hospital"
+     ],
+     "hospitals_reachable_pct": 80.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+12h": {
+     "unreachable": [
+      "NYC Health + Hospitals/Woodhull",
+      "Coney Island Hospital"
+     ],
+     "hospitals_reachable_pct": 60.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+14h": {
+     "unreachable": [
+      "Bellevue Hospital",
+      "NYC Health + Hospitals/Woodhull",
+      "Coney Island Hospital"
+     ],
+     "hospitals_reachable_pct": 40.0,
+     "backend": "nvidia_cuopt_gpu"
+    }
+   },
+   "first_flagged": {
+    "Coney Island Hospital": {
+     "first_flagged": "T+9h",
+     "blocking": [
+      "Van Brunt St",
+      "BQE",
+      "BQE"
+     ]
+    },
+    "NYC Health + Hospitals/Woodhull": {
+     "first_flagged": "T+12h",
+     "blocking": [
+      "Broadway"
+     ]
+    },
+    "Bellevue Hospital": {
+     "first_flagged": "T+14h",
+     "blocking": [
+      "Queens-Midtown Tunnel",
+      "Bellevue Hospital approach",
+      "FDR Drive"
+     ]
+    }
+   }
+  },
+  "P90": {
+   "scored": false,
+   "reason": "no documented per-hospital access outcomes exist in the repo; model-only",
+   "per_decision_time": {
+    "T+3h": {
+     "unreachable": [],
+     "hospitals_reachable_pct": 100.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+6h": {
+     "unreachable": [
+      "Coney Island Hospital"
+     ],
+     "hospitals_reachable_pct": 80.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+9h": {
+     "unreachable": [
+      "NYC Health + Hospitals/Woodhull",
+      "Coney Island Hospital"
+     ],
+     "hospitals_reachable_pct": 60.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+12h": {
+     "unreachable": [
+      "Bellevue Hospital",
+      "NYU Langone",
+      "NYC Health + Hospitals/Woodhull",
+      "Coney Island Hospital",
+      "Elmhurst Hospital"
+     ],
+     "hospitals_reachable_pct": 0.0,
+     "backend": "nvidia_cuopt_gpu"
+    },
+    "T+14h": {
+     "unreachable": [
+      "Bellevue Hospital",
+      "NYU Langone",
+      "NYC Health + Hospitals/Woodhull",
+      "Coney Island Hospital",
+      "Elmhurst Hospital"
+     ],
+     "hospitals_reachable_pct": 0.0,
+     "backend": "nvidia_cuopt_gpu"
+    }
+   },
+   "first_flagged": {
+    "Coney Island Hospital": {
+     "first_flagged": "T+6h",
+     "blocking": [
+      "Van Brunt St",
+      "BQE",
+      "BQE"
+     ]
+    },
+    "NYC Health + Hospitals/Woodhull": {
+     "first_flagged": "T+9h",
+     "blocking": [
+      "Broadway"
+     ]
+    },
+    "Bellevue Hospital": {
+     "first_flagged": "T+12h",
+     "blocking": [
+      "Queens-Midtown Tunnel",
+      "Bellevue Hospital approach",
+      "Queens-Midtown Tunnel approach"
+     ]
+    },
+    "NYU Langone": {
+     "first_flagged": "T+12h",
+     "blocking": [
+      "Queens-Midtown Tunnel",
+      "Queens-Midtown Tunnel approach",
+      "NYU Langone approach"
+     ]
+    },
+    "Elmhurst Hospital": {
+     "first_flagged": "T+12h",
+     "blocking": [
+      "Long Island Expy"
+     ]
+    }
+   }
+  }
+ },
+ "floodnet_sensors": {
+  "P50": {
+   "quantile": "P50",
+   "n_sensors": 5,
+   "sensors": [
+    {
+     "sensor_id": "Q-russell-st-2-07zt40",
+     "obs_peak_m": 0.073,
+     "model_peak_m": 0.316,
+     "bias_m": 0.243,
+     "obs_first_h_ge_0.30m": null,
+     "model_first_h_ge_0.30m": 21.67
+    },
+    {
+     "sensor_id": "BK-9th-st-smith-st-0etvg0",
+     "obs_peak_m": 0.696,
+     "model_peak_m": 1.299,
+     "bias_m": 0.603,
+     "obs_first_h_ge_0.30m": 13.67,
+     "model_first_h_ge_0.30m": 5.67
+    },
+    {
+     "sensor_id": "BK-carroll-st-4th-av-0ery00",
+     "obs_peak_m": 0.901,
+     "model_peak_m": 1.225,
+     "bias_m": 0.324,
+     "obs_first_h_ge_0.30m": 13.67,
+     "model_first_h_ge_0.30m": 5.83
+    },
+    {
+     "sensor_id": "Q-russell-st-1-07zqc0",
+     "obs_peak_m": 0.037,
+     "model_peak_m": 0.316,
+     "bias_m": 0.279,
+     "obs_first_h_ge_0.30m": null,
+     "model_first_h_ge_0.30m": 21.67
+    },
+    {
+     "sensor_id": "BK-hoyt-st-5th-st-007sk0",
+     "obs_peak_m": 0.259,
+     "model_peak_m": 1.657,
+     "bias_m": 1.398,
+     "obs_first_h_ge_0.30m": null,
+     "model_first_h_ge_0.30m": 4.83
+    }
+   ],
+   "peak_rmse_m": 0.716,
+   "peak_bias_m": 0.569,
+   "loo_bias_m": [
+    0.651,
+    0.561,
+    0.631,
+    0.642,
+    0.362
+   ],
+   "loo_bias_range_m": [
+    0.362,
+    0.651
+   ],
+   "onset_lead_h_model_minus_obs": [
+    8.0,
+    7.84
+   ],
+   "first_floodnet_reading_h": 13.5
+  },
+  "P90": {
+   "quantile": "P90",
+   "n_sensors": 5,
+   "sensors": [
+    {
+     "sensor_id": "Q-russell-st-2-07zt40",
+     "obs_peak_m": 0.073,
+     "model_peak_m": 0.436,
+     "bias_m": 0.363,
+     "obs_first_h_ge_0.30m": null,
+     "model_first_h_ge_0.30m": 13.5
+    },
+    {
+     "sensor_id": "BK-9th-st-smith-st-0etvg0",
+     "obs_peak_m": 0.696,
+     "model_peak_m": 1.793,
+     "bias_m": 1.097,
+     "obs_first_h_ge_0.30m": 13.67,
+     "model_first_h_ge_0.30m": 4.67
+    },
+    {
+     "sensor_id": "BK-carroll-st-4th-av-0ery00",
+     "obs_peak_m": 0.901,
+     "model_peak_m": 1.69,
+     "bias_m": 0.789,
+     "obs_first_h_ge_0.30m": 13.67,
+     "model_first_h_ge_0.30m": 4.83
+    },
+    {
+     "sensor_id": "Q-russell-st-1-07zqc0",
+     "obs_peak_m": 0.037,
+     "model_peak_m": 0.436,
+     "bias_m": 0.399,
+     "obs_first_h_ge_0.30m": null,
+     "model_first_h_ge_0.30m": 13.5
+    },
+    {
+     "sensor_id": "BK-hoyt-st-5th-st-007sk0",
+     "obs_peak_m": 0.259,
+     "model_peak_m": 2.287,
+     "bias_m": 2.028,
+     "obs_first_h_ge_0.30m": null,
+     "model_first_h_ge_0.30m": 4.17
+    }
+   ],
+   "peak_rmse_m": 1.116,
+   "peak_bias_m": 0.935,
+   "loo_bias_m": [
+    1.078,
+    0.895,
+    0.972,
+    1.069,
+    0.662
+   ],
+   "loo_bias_range_m": [
+    0.662,
+    1.078
+   ],
+   "onset_lead_h_model_minus_obs": [
+    9.0,
+    8.84
+   ],
+   "first_floodnet_reading_h": 13.5
+  }
+ },
+ "assimilation": {
+  "method": "Cressman/EnKF nudging (telemetry.live_ingestion), leave-one-sensor-out",
+  "by_time": {
+   "T+6h": {
+    "n_floodnet_reporting": 0,
+    "n_tide_stations": 2
+   },
+   "T+12h": {
+    "n_floodnet_reporting": 0,
+    "n_tide_stations": 2
+   },
+   "T+14h": {
+    "n_floodnet_reporting": 4,
+    "n_tide_stations": 2
+   }
+  },
+  "status": "ok",
+  "n_pairs": 24,
+  "steps_with_pairs": [
+   81,
+   84,
+   87,
+   90,
+   93,
+   96,
+   99
+  ],
+  "rmse_prior_m": 0.3802,
+  "rmse_assimilated_m": 0.2746,
+  "bias_prior_m": -0.2651,
+  "bias_assimilated_m": -0.1328,
+  "rmse_reduction_pct": 27.8,
+  "note": "FloodNet's first Ida reading is at about T+13h, so there is nothing to assimilate at T+6h; the lift is measurable only once sensors start reporting (pairs above). Scored on sensors never used in their own correction."
+ },
+ "loo_bias_note": {
+  "in_sample_bias_m": 0.566,
+  "loo_range_m": [
+   0.362,
+   0.651
+  ],
+  "n_sensors": 5
+ },
+ "headline": {
+  "corridors": {
+   "P50": {
+    "documented": [
+     "BQE",
+     "Major Deegan Expy",
+     "FDR Drive",
+     "Belt Pkwy"
+    ],
+    "n_scorable": 3,
+    "not_scorable": [
+     "Belt Pkwy"
+    ],
+    "flagged_by_T+6h": 0,
+    "flagged_by_T+14h": 2,
+    "missed": [
+     "Major Deegan Expy"
+    ],
+    "detail": [
+     {
+      "name": "BQE",
+      "first_h_ge_0.30m": 7,
+      "peak_m": 1.116,
+      "n_311_within_400m": 55
+     },
+     {
+      "name": "Major Deegan Expy",
+      "first_h_ge_0.30m": null,
+      "peak_m": 0.18,
+      "n_311_within_400m": 10
+     },
+     {
+      "name": "FDR Drive",
+      "first_h_ge_0.30m": 13,
+      "peak_m": 0.462,
+      "n_311_within_400m": 18
+     }
+    ]
+   },
+   "P90": {
+    "documented": [
+     "BQE",
+     "Major Deegan Expy",
+     "FDR Drive",
+     "Belt Pkwy"
+    ],
+    "n_scorable": 3,
+    "not_scorable": [
+     "Belt Pkwy"
+    ],
+    "flagged_by_T+6h": 1,
+    "flagged_by_T+14h": 2,
+    "missed": [
+     "Major Deegan Expy"
+    ],
+    "detail": [
+     {
+      "name": "BQE",
+      "first_h_ge_0.30m": 6,
+      "peak_m": 1.54,
+      "n_311_within_400m": 55
+     },
+     {
+      "name": "Major Deegan Expy",
+      "first_h_ge_0.30m": null,
+      "peak_m": 0.248,
+      "n_311_within_400m": 10
+     },
+     {
+      "name": "FDR Drive",
+      "first_h_ge_0.30m": 10,
+      "peak_m": 0.638,
+      "n_311_within_400m": 18
+     }
+    ]
+   }
+  },
+  "lifeline_ranking": {
+   "P50": {
+    "n_assets": 329,
+    "base_rate_311": 0.5866,
+    "auc": 0.4551,
+    "auc_by_type": {
+     "hospital": 0.7333,
+     "substation": 0.7857,
+     "subway": 0.4209
+    },
+    "recall_T+6h": 0.2487,
+    "recall_T+14h": 0.2902,
+    "precision_T+14h": 0.5091,
+    "lift_T+14h": 0.87,
+    "median_lead_vs_first_311_h": 6.46,
+    "recall_T+14h_with_in_sample_offset": 0.0259
+   },
+   "P90": {
+    "n_assets": 329,
+    "base_rate_311": 0.5866,
+    "auc": 0.4551,
+    "auc_by_type": {
+     "hospital": 0.7333,
+     "substation": 0.7857,
+     "subway": 0.421
+    },
+    "recall_T+6h": 0.342,
+    "recall_T+14h": 0.4249,
+    "precision_T+14h": 0.5503,
+    "lift_T+14h": 0.94,
+    "median_lead_vs_first_311_h": 6.28,
+    "recall_T+14h_with_in_sample_offset": 0.0829
+   }
+  },
+  "hospital_first_flagged": {
+   "P50": {
+    "Coney Island Hospital": "T+9h",
+    "NYC Health + Hospitals/Woodhull": "T+12h",
+    "Bellevue Hospital": "T+14h"
+   },
+   "P90": {
+    "Coney Island Hospital": "T+6h",
+    "NYC Health + Hospitals/Woodhull": "T+9h",
+    "Bellevue Hospital": "T+12h",
+    "NYU Langone": "T+12h",
+    "Elmhurst Hospital": "T+12h"
+   }
+  },
+  "onset_vs_floodnet": {
+   "n_sensors_crossing_0.30m": 2,
+   "model_early_by_h": [
+    8.0,
+    7.84
+   ],
+   "median_model_early_h": 7.92,
+   "first_floodnet_reading_h": 13.5
+  },
+  "sensors": {
+   "peak_rmse_m": 0.716,
+   "peak_bias_m": 0.569,
+   "loo_bias_range_m": [
+    0.362,
+    0.651
+   ],
+   "n": 5
+  },
+  "assimilation": {
+   "status": "ok",
+   "n_pairs": 24,
+   "rmse_prior_m": 0.3802,
+   "rmse_assimilated_m": 0.2746,
+   "rmse_reduction_pct": 27.8,
+   "first_floodnet_reading_h": 13.5
+  }
+ }
+}
