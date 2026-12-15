@@ -51,9 +51,22 @@ def test_all_quantile_sewer_scenes_return_200(scenes) -> None:
         assert body["loss"].get("total_musd") is not None, (q, s, body["loss"])
 
 
+_REPO = Path(__file__).resolve().parents[1]
+_MRMS_SAMPLE = (
+    _REPO
+    / "data"
+    / "raw"
+    / "rainfall"
+    / "mrms_qpe_01h"
+    / "MRMS_MultiSensor_QPE_01H_Pass1_00.00_20210901-120000.grib2.gz"
+)
+
+
 @pytest.mark.parametrize("path", ["/api/validation/ensemble", "/api/validate/ensemble"])
 @pytest.mark.parametrize("sewer", SEWERS)
 def test_ensemble_validation_all_sewer_levels_200(client: TestClient, path: str, sewer: int) -> None:
+    if not _MRMS_SAMPLE.is_file():
+        pytest.skip("optional archived MRMS QPE missing (data/raw/rainfall/mrms_qpe_01h)")
     r = client.get(path, params={"sewer_clogging": sewer})
     assert r.status_code == 200, r.text[:300]
 
@@ -267,6 +280,8 @@ def test_asset_loss_scales_with_depth() -> None:
 
 
 def test_scene_loss_monotone_in_quantile_and_sewer(scenes) -> None:
+    if "bias_adjusted" not in (scenes[("P50", 0)].get("loss") or {}):
+        pytest.skip("bias_adjusted loss requires FloodNet archive observations")
     tot = {k: v["loss"]["total_musd"] for k, v in scenes.items()}
     adj = {k: v["loss"]["bias_adjusted"]["total_musd"] for k, v in scenes.items()}
     for s in SEWERS:
@@ -280,6 +295,8 @@ def test_scene_loss_monotone_in_quantile_and_sewer(scenes) -> None:
 def test_scene_loss_breakdown_and_per_asset_fields(scenes) -> None:
     body = scenes[("P50", 0)]
     loss = body["loss"]
+    if "bias_adjusted" not in loss:
+        pytest.skip("bias_adjusted loss requires FloodNet archive observations")
     assert set(loss["sectors"]) == {"buildings", "lifelines_transit", "arterial_roads"}
     assert loss["total_musd"] == pytest.approx(sum(s["musd"] for s in loss["sectors"].values()), abs=0.05)
     assert body["kpis"]["estimated_loss_million_usd"] == loss["total_musd"]

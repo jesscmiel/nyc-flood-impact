@@ -2718,6 +2718,12 @@ def create_app() -> FastAPI:
                 }
             )
 
+        @app.api_route("/api/{full_path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
+        def unknown_api_without_frontend(full_path: str) -> None:
+            # Match the SPA-mounted guard so clean checkouts without frontend/dist
+            # still return JSON (never a blank Starlette "Not Found").
+            raise HTTPException(status_code=404, detail=f"Unknown API endpoint: /api/{full_path}")
+
     return app
 
 

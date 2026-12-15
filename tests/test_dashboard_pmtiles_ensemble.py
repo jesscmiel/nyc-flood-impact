@@ -261,6 +261,7 @@ def scene_to_dict_safe(scene):
 
 def test_decision_desk_recovery_surface() -> None:
     """Recovered Decision Desk science modules + real COG cockpit wiring."""
+    pytest.importorskip("plotly")
     from app.dashboard import (
         build_asset_triage_table,
         build_floodnet_scatter,
@@ -415,6 +416,7 @@ def test_nyc3d_engine_no_init_hang_and_layers() -> None:
 
 def test_executive_workspace_four_tabs_and_asset_categories() -> None:
     """Executive cockpit: 4 tabs + realistic ConEd substation taxonomy."""
+    pytest.importorskip("plotly")
     from app.dashboard import (
         build_asset_triage_table,
         build_progressive_compromise_figure,
@@ -450,6 +452,7 @@ def test_executive_workspace_four_tabs_and_asset_categories() -> None:
 
 
 def test_floodnet_metrics_never_nan_and_components_html() -> None:
+    pytest.importorskip("plotly")
     from app.dashboard import (
         build_floodnet_scatter,
         earth2_pipeline_caption,
